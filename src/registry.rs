@@ -354,6 +354,13 @@ impl Registry {
             .collect()
     }
 
+    /// Gets the names of all themes in the registry, sorted alphabetically
+    pub fn get_theme_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.themes.values().map(|t| t.name.as_str()).collect();
+        names.sort_by_cached_key(|n| n.to_lowercase());
+        names
+    }
+
     /// Checks whether the given lang is available in the registry with its grammar name
     /// or aliases
     pub fn contains_grammar(&self, name: &str) -> bool {
@@ -857,6 +864,25 @@ mod tests {
                 name: &String::from("shellscript"),
                 aliases: &[String::from("bash"), String::from("bashs")],
             }]
+        );
+    }
+
+    #[test]
+    fn supported_themes() {
+        let mut registry = Registry::default();
+        assert!(registry.get_theme_names().is_empty());
+
+        for theme in ["github-dark", "andromeeda", "dracula"] {
+            registry
+                .add_theme_from_path(format!(
+                    "grammars-themes/packages/tm-themes/themes/{theme}.json"
+                ))
+                .unwrap();
+        }
+
+        assert_eq!(
+            registry.get_theme_names(),
+            vec!["andromeeda", "dracula", "github-dark"]
         );
     }
 
