@@ -212,8 +212,12 @@ impl HtmlRenderer {
         }
         let lines = lines.join("\n");
 
-        // Build data attributes from other_metadata
         let mut data_attrs = format!(r#"data-lang="{lang}""#);
+        // Push name as data attribute for backwards compat
+        if let Some(name) = options.name.as_ref() {
+            data_attrs.push_str(&format!(r#" data-name="{}""#, HtmlEscaped(name)));
+        }
+        // Build data attributes from other_metadata
         for (key, value) in &self.other_metadata {
             // lowercase and replace non-alphanumeric chars with hyphens
             let slugified_key: String = key
@@ -227,7 +231,10 @@ impl HtmlRenderer {
                     }
                 })
                 .collect();
-            data_attrs.push_str(&format!(r#" data-{slugified_key}="{value}""#));
+            data_attrs.push_str(&format!(
+                r#" data-{slugified_key}="{}""#,
+                HtmlEscaped(value)
+            ));
         }
         let pre_data_attrs = match self.data_attr_position {
             DataAttrPosition::Pre | DataAttrPosition::Both => &data_attrs,
@@ -334,6 +341,7 @@ mod tests {
         let highlighted = registry.highlight(code, &options).unwrap();
 
         let render_options = RenderOptions {
+            name: Some("Hello world".to_string()),
             show_line_numbers: true,
             line_number_start: 10,
             highlight_lines: vec![3..=3, 5..=5],
@@ -342,7 +350,6 @@ mod tests {
 
         let mut other_metadata = BTreeMap::new();
         other_metadata.insert("copy".to_string(), "true".to_string());
-        other_metadata.insert("name".to_string(), "Hello world".to_string());
         other_metadata.insert("name with space1".to_string(), "other".to_string());
 
         let html = HtmlRenderer {
