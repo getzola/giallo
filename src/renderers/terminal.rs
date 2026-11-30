@@ -110,6 +110,7 @@ mod tests {
         let highlighted = registry.highlight(code, &options).unwrap();
 
         let render_options = RenderOptions {
+            name: None,
             show_line_numbers: true,
             line_number_start: 10,
             highlight_lines: vec![2..=2, 4..=4],
