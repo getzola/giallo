@@ -283,8 +283,7 @@ impl<'g> Tokenizer<'g> {
         let mut stack = stack;
 
         let mut while_frame_indices = Vec::new();
-        for i in 0..stack.frames.len() {
-            let frame = &stack.frames[i];
+        for (i, frame) in stack.frames.iter().enumerate().take(stack.frames.len()) {
             if let Some(Rule::BeginWhile(_)) = self.registry.grammars[frame.rule_ref.grammar]
                 .rules
                 .get(frame.rule_ref.rule.as_index())
