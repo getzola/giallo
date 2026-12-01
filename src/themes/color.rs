@@ -42,6 +42,12 @@ impl Color {
         }
     }
 
+    /// Returns the red, green, blue and alpha components.
+    #[inline]
+    pub fn as_rgba(&self) -> (u8, u8, u8, u8) {
+        (self.r, self.g, self.b, self.a)
+    }
+
     #[inline]
     pub(crate) fn as_css_color_property(&self) -> String {
         format!("color: {};", self.as_hex())
@@ -545,6 +551,18 @@ mod tests {
             let color = Color::from_hex(input).unwrap();
             assert_eq!(color, expected);
         }
+    }
+
+    #[test]
+    fn can_get_rgba_components() {
+        assert_eq!(
+            Color::from_hex("#123456").unwrap().as_rgba(),
+            (18, 52, 86, 255)
+        );
+        assert_eq!(
+            Color::from_hex("#FF00FF80").unwrap().as_rgba(),
+            (255, 0, 255, 128)
+        );
     }
 
     #[test]
