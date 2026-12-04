@@ -1,6 +1,7 @@
 //! This file replicates the logic of <https://github.com/microsoft/vscode-textmate>
 
 use crate::Registry;
+use crate::diff::DiffLine;
 use crate::grammars::anchors::AnchorActive;
 use crate::grammars::{
     END_RULE_ID, GlobalRuleRef, GrammarId, InjectionPrecedence, PatternId, Rule, RuleMatch,
@@ -713,23 +714,39 @@ impl<'g> Tokenizer<'g> {
         (accumulator, stack)
     }
 
-    pub(crate) fn tokenize_string(&mut self, text: &str) -> Vec<Vec<Token>> {
+    pub(crate) fn tokenize_string(
+        &mut self,
+        text: &str,
+        diff_lines: &[DiffLine],
+    ) -> Vec<Vec<Token>> {
         if text.is_empty() {
             return vec![];
         }
 
-        let mut stack = StateStack::new(
-            self.base_grammar_id,
-            self.scope_interner.push(
-                EMPTY_SCOPE_LIST,
-                self.registry.grammars[self.base_grammar_id].scope,
-            ),
+        let root_scopes = self.scope_interner.push(
+            EMPTY_SCOPE_LIST,
+            self.registry.grammars[self.base_grammar_id].scope,
         );
+        let mut stack = StateStack::new(self.base_grammar_id, root_scopes);
         let mut lines_tokens = Vec::new();
         let mut is_first_line = true;
 
         // Split by lines and tokenize each line
-        for line in text.split('\n') {
+        for (i, line) in text.split('\n').enumerate() {
+            if let Some(d) = diff_lines.get(i)
+                && d.skip_highlighting()
+            {
+                lines_tokens.push(vec![Token {
+                    span: 0..line.len(),
+                    scopes: root_scopes,
+                }]);
+
+                // Since it might be a new diff in the same file, we reset the stack
+                if d.starts_new_snippet() {
+                    stack = StateStack::new(self.base_grammar_id, root_scopes);
+                }
+                continue;
+            }
             // Always add a new line, some regex expect it
             let line = format!("{line}\n");
             let (mut acc, mut new_state) = self.tokenize_line(stack, &line, 0, is_first_line, true);

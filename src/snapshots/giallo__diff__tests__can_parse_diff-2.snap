@@ -1,0 +1,31 @@
+---
+source: src/diff.rs
+expression: out
+---
+[
+    (
+        Plain,
+        "fn main() {",
+        "fn main() {",
+    ),
+    (
+        Remove,
+        "-    let x = 1;",
+        "    let x = 1;",
+    ),
+    (
+        Add,
+        "+    let x = 2;",
+        "    let x = 2;",
+    ),
+    (
+        Plain,
+        "    println!(\"{x}\");",
+        "    println!(\"{x}\");",
+    ),
+    (
+        Plain,
+        "}",
+        "}",
+    ),
+]

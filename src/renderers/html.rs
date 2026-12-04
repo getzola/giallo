@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-
+use crate::diff::DiffLine;
 use crate::registry::HighlightedCode;
 use crate::renderers::RenderOptions;
 use crate::themes::css::{DARK_SUFFIX, LIGHT_SUFFIX};
 use crate::themes::{Color, ThemeVariant};
+use serde::{Deserialize, Serialize};
 
 /// Where to put the additional attributes
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -103,14 +103,11 @@ impl HtmlRenderer {
                 // Inline style mode
                 match &highlighted.theme {
                     ThemeVariant::Single(theme) => theme
-                        .highlight_background_color
+                        .highlight_background
                         .as_ref()
                         .map(|c| format!(r#" style="{}""#, c.as_css_bg_color_property())),
                     ThemeVariant::Dual { light, dark } => {
-                        match (
-                            &light.highlight_background_color,
-                            &dark.highlight_background_color,
-                        ) {
+                        match (&light.highlight_background, &dark.highlight_background) {
                             (Some(l), Some(d)) => Some(format!(
                                 r#" style="{}""#,
                                 Color::as_css_light_dark_bg_color_property(l, d)
@@ -122,6 +119,48 @@ impl HtmlRenderer {
             }
         } else {
             None
+        };
+
+        // Pre-compute diff added/removed lines background CSS/class
+        let (diff_added_attr, diff_removed_attr) = if !highlighted.diff_lines.is_empty() {
+            match (css_prefix, &highlighted.theme) {
+                (Some(p), ThemeVariant::Single(_)) => {
+                    (format!("{p}diff-add"), format!("{p}diff-remove"))
+                }
+                (Some(p), ThemeVariant::Dual { .. }) => (
+                    format!("{p}{LIGHT_SUFFIX}diff-add {p}{DARK_SUFFIX}diff-add"),
+                    format!("{p}{LIGHT_SUFFIX}diff-remove {p}{DARK_SUFFIX}diff-remove"),
+                ),
+                (None, ThemeVariant::Single(theme)) => (
+                    format!(
+                        r#" style="{}""#,
+                        theme.diff_added_background.as_css_bg_color_property()
+                    ),
+                    format!(
+                        r#" style="{}""#,
+                        theme.diff_removed_background.as_css_bg_color_property()
+                    ),
+                ),
+                (None, ThemeVariant::Dual { light, dark }) => (
+                    format!(
+                        r#" style="{}""#,
+                        Color::as_css_light_dark_bg_color_property(
+                            &light.diff_added_background,
+                            &dark.diff_added_background,
+                        )
+                    ),
+                    format!(
+                        r#" style="{}""#,
+                        Color::as_css_light_dark_bg_color_property(
+                            &light.diff_removed_background,
+                            &dark.diff_removed_background,
+                        )
+                    ),
+                ),
+            }
+        } else {
+            // no diff
+            (String::new(), String::new())
         };
 
         // Pre-compute line number color style if available (inline style mode only)
@@ -148,11 +187,20 @@ impl HtmlRenderer {
         let line_numbers_size = options.line_number_width(highlighted.tokens.len());
         let mut lines = Vec::with_capacity(highlighted.tokens.len() + 4);
         let mut tokens = highlighted.tokens.iter().enumerate().peekable();
+
         while let Some((idx, line_tokens)) = tokens.next() {
             let line_num = idx + 1; // 1-indexed
 
-            // Skip trailing empty line
-            if tokens.peek().is_none() && line_tokens.is_empty() {
+            // Diffs add their marker (+/-/space) as HTML content
+            let diff_line = highlighted.diff_lines.get(idx);
+            let diff_class = diff_line.map(|x| x.class_name()).unwrap_or_default();
+            let diff_marker = diff_line
+                .and_then(|x| x.marker())
+                .map(|m| format!(r#"<span class="giallo-diff-marker">{m}</span>"#))
+                .unwrap_or_default();
+
+            // Skip trailing empty line, unless it only has a diff marker
+            if tokens.peek().is_none() && line_tokens.is_empty() && diff_marker.is_empty() {
                 continue;
             }
 
@@ -189,31 +237,49 @@ impl HtmlRenderer {
                 .highlight_lines
                 .iter()
                 .any(|r| r.contains(&line_num));
-            let line_html = match (is_highlighted, &highlight_attr) {
-                (true, Some(hl_class_or_style)) => {
-                    format!(
-                        r#"<span class="giallo-l{hl_class_or_style}"{hl_style}>{line_number_html}{line_content}</span>"#,
-                        hl_class_or_style = if css_prefix.is_some() {
-                            format!(" {hl_class}")
-                        } else {
-                            String::new()
-                        },
-                        hl_style = if css_prefix.is_none() {
-                            hl_class_or_style
-                        } else {
-                            ""
-                        }
-                    )
+            let mut class = String::from("giallo-l");
+            let mut style = "";
+            if is_highlighted && let Some(attr) = &highlight_attr {
+                if css_prefix.is_some() {
+                    class.push(' ');
+                    class.push_str(&hl_class);
+                } else {
+                    style = attr;
                 }
-                _ => format!(r#"<span class="giallo-l">{line_number_html}{line_content}</span>"#),
+            }
+            if !diff_class.is_empty() {
+                class.push(' ');
+                class.push_str(diff_class);
+            }
+
+            let diff_attr = match diff_line {
+                Some(DiffLine::Add) => Some(&diff_added_attr),
+                Some(DiffLine::Remove) => Some(&diff_removed_attr),
+                _ => None,
             };
+            if let Some(attr) = diff_attr {
+                if css_prefix.is_some() {
+                    class.push(' ');
+                    class.push_str(attr);
+                } else {
+                    // diff > highlight
+                    style = attr;
+                }
+            }
+            let line_html = format!(
+                r#"<span class="{class}"{style}>{line_number_html}{diff_marker}{line_content}</span>"#
+            );
 
             lines.push(line_html);
         }
         let lines = lines.join("\n");
 
-        // Build data attributes from other_metadata
         let mut data_attrs = format!(r#"data-lang="{lang}""#);
+        // Push name as data attribute for backwards compat
+        if let Some(name) = options.name.as_ref() {
+            data_attrs.push_str(&format!(r#" data-name="{}""#, HtmlEscaped(name)));
+        }
+        // Build data attributes from other_metadata
         for (key, value) in &self.other_metadata {
             // lowercase and replace non-alphanumeric chars with hyphens
             let slugified_key: String = key
@@ -227,7 +293,10 @@ impl HtmlRenderer {
                     }
                 })
                 .collect();
-            data_attrs.push_str(&format!(r#" data-{slugified_key}="{value}""#));
+            data_attrs.push_str(&format!(
+                r#" data-{slugified_key}="{}""#,
+                HtmlEscaped(value)
+            ));
         }
         let pre_data_attrs = match self.data_attr_position {
             DataAttrPosition::Pre | DataAttrPosition::Both => &data_attrs,
@@ -326,6 +395,39 @@ mod tests {
     use crate::test_utils::get_registry;
 
     #[test]
+    fn test_diff() {
+        let mut registry = get_registry();
+        registry
+            .add_theme_from_path("grammars-themes/packages/tm-themes/themes/vitesse-light.json")
+            .unwrap();
+        let code = "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,4 +1,4 @@ fn main() {\n fn main() {\n-    let x = 1;\n+    let x = 2;\n }";
+
+        let single = ThemeVariant::Single("vitesse-black");
+        let dual = ThemeVariant::Dual {
+            light: "vitesse-light",
+            dark: "vitesse-black",
+        };
+        // (snapshot name, theme, css prefix)
+        let cases = [
+            ("diff", single, None),
+            ("diff_dual_theme", dual, None),
+            ("diff_class", single, Some("g-")),
+            ("diff_dual_theme_class", dual, Some("g-")),
+        ];
+
+        for (name, theme, css_class_prefix) in cases {
+            let options = HighlightOptions::new("rust", theme).diff(true);
+            let highlighted = registry.highlight(code, &options).unwrap();
+            let renderer = HtmlRenderer {
+                css_class_prefix: css_class_prefix.map(String::from),
+                ..Default::default()
+            };
+            let html = renderer.render(&highlighted, &RenderOptions::default());
+            insta::assert_snapshot!(name, html);
+        }
+    }
+
+    #[test]
     #[allow(clippy::single_range_in_vec_init)]
     fn test_highlight_and_hide_lines() {
         let registry = get_registry();
@@ -334,6 +436,7 @@ mod tests {
         let highlighted = registry.highlight(code, &options).unwrap();
 
         let render_options = RenderOptions {
+            name: Some("Hello world".to_string()),
             show_line_numbers: true,
             line_number_start: 10,
             highlight_lines: vec![3..=3, 5..=5],
@@ -342,7 +445,6 @@ mod tests {
 
         let mut other_metadata = BTreeMap::new();
         other_metadata.insert("copy".to_string(), "true".to_string());
-        other_metadata.insert("name".to_string(), "Hello world".to_string());
         other_metadata.insert("name with space1".to_string(), "other".to_string());
 
         let html = HtmlRenderer {

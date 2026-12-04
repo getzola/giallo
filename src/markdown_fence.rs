@@ -8,6 +8,8 @@ use std::ops::RangeInclusive;
 pub struct ParsedFence {
     /// Language in use, first word of the fence
     pub lang: String,
+    /// Whether this is a diff
+    pub diff: bool,
     /// Any known render options
     pub options: RenderOptions,
     /// Whatever we don't recognize
@@ -18,6 +20,7 @@ impl Default for ParsedFence {
     fn default() -> Self {
         Self {
             lang: PLAIN_GRAMMAR_NAME.to_string(),
+            diff: false,
             options: RenderOptions::default(),
             rest: BTreeMap::new(),
         }
@@ -60,6 +63,16 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
     let mut language = None;
     let mut options = RenderOptions::default();
     let mut rest = BTreeMap::new();
+    let mut diff = false;
+
+    let trim_quotes = |s: &str| {
+        s.trim()
+            .trim_start_matches('"')
+            .trim_start_matches('\'')
+            .trim_end_matches('"')
+            .trim_end_matches('\'')
+            .to_string()
+    };
 
     for token in fence.split(',') {
         let token = token.trim();
@@ -67,16 +80,26 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
             continue;
         }
 
-        let mut token_split = token.split('=');
-        match token_split.next().unwrap_or("").trim() {
+        let (key, value) = match token.split_once('=') {
+            Some((k, v)) => (k.trim(), Some(v.trim())),
+            None => (token, None),
+        };
+
+        match key {
             "linenostart" => {
-                if let Some(start) = token_split.next().and_then(|s| s.parse().ok()) {
+                if let Some(start) = value.and_then(|s| s.parse().ok()) {
                     options.line_number_start = start;
                 }
             }
+            "name" | "title" => {
+                if let Some(v) = value {
+                    options.name = Some(trim_quotes(v));
+                }
+            }
+            "diff" if language.is_some() => diff = true,
             "linenos" => options.show_line_numbers = true,
             "hl_lines" => {
-                if let Some(ranges_str) = token_split.next() {
+                if let Some(ranges_str) = value {
                     for range_str in ranges_str.split(' ') {
                         if let Some(range) = parse_range(range_str) {
                             options.highlight_lines.push(range);
@@ -85,7 +108,7 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
                 }
             }
             "hide_lines" => {
-                if let Some(ranges_str) = token_split.next() {
+                if let Some(ranges_str) = value {
                     for range_str in ranges_str.split(' ') {
                         if let Some(range) = parse_range(range_str) {
                             options.hide_lines.push(range);
@@ -94,12 +117,12 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
                 }
             }
             key => {
-                if let Some(value) = token_split.next() {
-                    rest.insert(key.to_string(), value.trim().to_string());
+                if let Some(value) = value {
+                    rest.insert(key.to_string(), trim_quotes(value));
                 } else if language.is_none() {
                     language = Some(key);
                 } else {
-                    // ignore?
+                    rest.insert(key.to_string(), String::new());
                 }
             }
         }
@@ -107,6 +130,7 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
 
     ParsedFence {
         lang: language.unwrap_or(PLAIN_GRAMMAR_NAME).to_string(),
+        diff,
         options,
         rest,
     }
@@ -137,7 +161,7 @@ mod tests {
         let result = parse_markdown_fence("rust,wrap");
         assert_eq!(result.lang, "rust");
         assert_eq!(result.options, RenderOptions::default());
-        assert!(result.rest.is_empty());
+        assert_eq!(result.rest.get("wrap"), Some(&String::new()));
     }
 
     #[test]
@@ -181,20 +205,29 @@ mod tests {
     fn test_metadata() {
         let result = parse_markdown_fence("rust,name=example,copy=true");
         assert_eq!(result.lang, "rust");
-        assert_eq!(result.rest.get("name"), Some(&"example".to_string()));
+        assert_eq!(result.options.name, Some("example".to_string()));
         assert_eq!(result.rest.get("copy"), Some(&"true".to_string()));
     }
 
     #[test]
     fn test_complex_combination() {
         let result = parse_markdown_fence(
-            "rust,linenos,linenostart=10,hl_lines=1-3 5,hide_lines=2,name=test",
+            "rust,linenos,linenostart=10,hl_lines=1-3 5,hide_lines=2,name=test,copy,diff",
         );
         assert_eq!(result.lang, "rust");
+        assert!(result.diff);
+        assert_eq!(result.options.name, Some("test".to_string()));
         assert!(result.options.show_line_numbers);
         assert_eq!(result.options.line_number_start, 10);
         assert_eq!(result.options.highlight_lines, vec![1..=3, 5..=5]);
         assert_eq!(result.options.hide_lines, vec![2..=2]);
-        assert_eq!(result.rest.get("name"), Some(&"test".to_string()));
+        assert_eq!(result.rest.get("copy"), Some(&String::new()));
+    }
+
+    #[test]
+    fn ok_with_equal_in_value() {
+        let result = parse_markdown_fence(r#"rust,title="hello=world""#);
+        assert_eq!(result.lang, "rust");
+        assert_eq!(result.options.name, Some("hello=world".to_string()));
     }
 }

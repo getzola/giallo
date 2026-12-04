@@ -1,4 +1,4 @@
-use crate::{HighlightedCode, RenderOptions, themes::compiled::ThemeType};
+use crate::{HighlightedCode, RenderOptions, ThemeVariant, themes::compiled::ThemeType};
 
 /// Terminal renderer via ANSI escape codes. Requires a terminal that supports truecolor
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
@@ -16,20 +16,14 @@ impl TerminalRenderer {
 
         // Color of line numbers
         let (line_number_foreground, highlight_background_color) = match highlighted.theme {
-            crate::ThemeVariant::Single(theme) => (
-                theme.line_number_foreground,
-                theme.highlight_background_color,
-            ),
-            crate::ThemeVariant::Dual { light, .. }
-                if self.theme_type == Some(ThemeType::Light) =>
-            {
-                (
-                    light.line_number_foreground,
-                    light.highlight_background_color,
-                )
+            ThemeVariant::Single(theme) => {
+                (theme.line_number_foreground, theme.highlight_background)
             }
-            crate::ThemeVariant::Dual { dark, .. } if self.theme_type == Some(ThemeType::Dark) => {
-                (dark.line_number_foreground, dark.highlight_background_color)
+            ThemeVariant::Dual { light, .. } if self.theme_type == Some(ThemeType::Light) => {
+                (light.line_number_foreground, light.highlight_background)
+            }
+            ThemeVariant::Dual { dark, .. } if self.theme_type == Some(ThemeType::Dark) => {
+                (dark.line_number_foreground, dark.highlight_background)
             }
             _ => unreachable!(),
         };
@@ -110,6 +104,7 @@ mod tests {
         let highlighted = registry.highlight(code, &options).unwrap();
 
         let render_options = RenderOptions {
+            name: None,
             show_line_numbers: true,
             line_number_start: 10,
             highlight_lines: vec![2..=2, 4..=4],
