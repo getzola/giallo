@@ -1,0 +1,12 @@
+---
+source: src/renderers/html.rs
+expression: html
+---
+<pre class="giallo g-code" ><code data-lang="rust"><span class="giallo-l giallo-diff-file"><span>diff --git a/src/main.rs b/src/main.rs</span></span>
+<span class="giallo-l giallo-diff-file"><span>--- a/src/main.rs</span></span>
+<span class="giallo-l giallo-diff-file"><span>+++ b/src/main.rs</span></span>
+<span class="giallo-l giallo-diff-hunk"><span>@@ -1,4 +1,4 @@ fn main() {</span></span>
+<span class="giallo-l"><span class="giallo-diff-marker"> </span><span class="g-5">fn</span><span class="g-11"> main</span><span class="g-3">() {</span></span>
+<span class="giallo-l giallo-diff-remove g-diff-remove"><span class="giallo-diff-marker">-</span><span class="g-21">    let</span><span class="g-16"> x</span><span class="g-3"> =</span><span class="g-4"> 1</span><span class="g-3">;</span></span>
+<span class="giallo-l giallo-diff-add g-diff-add"><span class="giallo-diff-marker">+</span><span class="g-21">    let</span><span class="g-16"> x</span><span class="g-3"> =</span><span class="g-4"> 2</span><span class="g-3">;</span></span>
+<span class="giallo-l"><span class="giallo-diff-marker"> </span><span class="g-3">}</span></span></code></pre>

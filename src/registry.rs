@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::diff::{DiffLine, parse_diff};
 use crate::error::{Error, GialloResult};
 use crate::grammars::caches::RegexCache;
 use crate::grammars::{
@@ -57,6 +58,7 @@ pub struct HighlightOptions {
     pub(crate) merge_whitespaces: bool,
     pub(crate) merge_same_style_tokens: bool,
     pub(crate) fallback_to_plain: bool,
+    pub(crate) diff: bool,
 }
 
 impl HighlightOptions {
@@ -81,6 +83,7 @@ impl HighlightOptions {
             merge_same_style_tokens,
             merge_whitespaces: true,
             fallback_to_plain: false,
+            diff: false,
         }
     }
 
@@ -102,6 +105,12 @@ impl HighlightOptions {
         self.fallback_to_plain = value;
         self
     }
+
+    /// Whether we're highlighting a diff
+    pub fn diff(mut self, value: bool) -> Self {
+        self.diff = value;
+        self
+    }
 }
 
 /// Highlighted code with language, theme, and tokens
@@ -113,6 +122,8 @@ pub struct HighlightedCode<'a> {
     pub theme: ThemeVariant<&'a CompiledTheme>,
     /// The generated tokens. Each line is a Vector
     pub tokens: Vec<Vec<HighlightedText>>,
+    /// What each line from a diff pov
+    pub diff_lines: Vec<DiffLine>,
 }
 
 #[inline]
@@ -337,9 +348,10 @@ impl Registry {
         &self,
         grammar_id: GrammarId,
         content: &str,
+        diff_lines: &[DiffLine],
     ) -> (Vec<Vec<Token>>, ScopeInterner) {
         let mut tokenizer = Tokenizer::new(grammar_id, self);
-        let tokens = tokenizer.tokenize_string(content);
+        let tokens = tokenizer.tokenize_string(content, diff_lines);
         (tokens, tokenizer.into_scope_interner())
     }
 
@@ -400,7 +412,13 @@ impl Registry {
             .ok_or_else(|| Error::GrammarNotFound(options.lang.clone()))?;
 
         let normalized_content = normalize_string(content);
-        let (tokens, scope_interner) = self.tokenize(grammar_id, &normalized_content);
+
+        let (input, diff_lines) = if options.diff {
+            parse_diff(&normalized_content)
+        } else {
+            (normalized_content, Vec::new())
+        };
+        let (tokens, scope_interner) = self.tokenize(grammar_id, &input, &diff_lines);
 
         let merging_options = MergingOptions {
             merge_whitespaces: options.merge_whitespaces,
@@ -416,12 +434,13 @@ impl Registry {
 
                 let mut highlighter = Highlighter::new(theme, &scope_interner);
                 let highlighted_tokens =
-                    highlighter.highlight_tokens(&normalized_content, tokens, merging_options);
+                    highlighter.highlight_tokens(&input, tokens, merging_options);
 
                 Ok(HighlightedCode {
                     language: &self.grammars[grammar_id].name,
                     theme: ThemeVariant::Single(theme),
                     tokens: highlighted_tokens,
+                    diff_lines,
                 })
             }
             ThemeVariant::Dual { light, dark } => {
@@ -437,7 +456,7 @@ impl Registry {
                 let mut highlighter =
                     Highlighter::new_dual(light_theme, dark_theme, &scope_interner);
                 let highlighted_tokens =
-                    highlighter.highlight_tokens(&normalized_content, tokens, merging_options);
+                    highlighter.highlight_tokens(&input, tokens, merging_options);
 
                 Ok(HighlightedCode {
                     language: &self.grammars[grammar_id].name,
@@ -446,6 +465,7 @@ impl Registry {
                         dark: dark_theme,
                     },
                     tokens: highlighted_tokens,
+                    diff_lines,
                 })
             }
         }
@@ -939,7 +959,7 @@ mod tests {
             println!("Checking {sample_path}");
             let sample_content = normalize_string(&fs::read_to_string(sample_path).unwrap());
             let (tokens, scope_interner) =
-                registry.tokenize(registry.grammar_id_by_name[&grammar], &sample_content);
+                registry.tokenize(registry.grammar_id_by_name[&grammar], &sample_content, &[]);
             let out = format_tokens(&sample_content, &scope_interner, tokens);
             assert_eq!(expected.trim(), out.trim());
         }

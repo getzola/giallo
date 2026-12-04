@@ -28,11 +28,13 @@ mod registry;
 mod scope;
 mod themes;
 
+mod diff;
 mod highlight;
 mod markdown_fence;
 mod renderers;
 mod tokenizer;
 
+pub use diff::DiffLine;
 pub use error::Error;
 pub use highlight::HighlightedText;
 pub use markdown_fence::{ParsedFence, parse_markdown_fence};

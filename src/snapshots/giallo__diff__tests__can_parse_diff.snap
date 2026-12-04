@@ -1,0 +1,126 @@
+---
+source: src/diff.rs
+expression: out
+---
+[
+    (
+        FileHeader,
+        "diff --git a/src/lib.rs b/src/lib.rs",
+        "diff --git a/src/lib.rs b/src/lib.rs",
+    ),
+    (
+        FileHeader,
+        "index d76b5b2..e5c5a9d 100644",
+        "index d76b5b2..e5c5a9d 100644",
+    ),
+    (
+        FileHeader,
+        "--- a/src/lib.rs",
+        "--- a/src/lib.rs",
+    ),
+    (
+        FileHeader,
+        "+++ b/src/lib.rs",
+        "+++ b/src/lib.rs",
+    ),
+    (
+        HunkHeader,
+        "@@ -28,6 +28,7 @@ mod registry;",
+        "@@ -28,6 +28,7 @@ mod registry;",
+    ),
+    (
+        Context,
+        " mod scope;",
+        "mod scope;",
+    ),
+    (
+        Context,
+        " mod themes;",
+        "mod themes;",
+    ),
+    (
+        Plain,
+        "",
+        "",
+    ),
+    (
+        Add,
+        "+mod diff;",
+        "mod diff;",
+    ),
+    (
+        Remove,
+        "-mod highlight;",
+        "mod highlight;",
+    ),
+    (
+        Context,
+        " mod markdown_fence;",
+        "mod markdown_fence;",
+    ),
+    (
+        Context,
+        " mod renderers;",
+        "mod renderers;",
+    ),
+    (
+        FileHeader,
+        "diff --git a/src/registry.rs b/src/registry.rs",
+        "diff --git a/src/registry.rs b/src/registry.rs",
+    ),
+    (
+        FileHeader,
+        "index 519ec4f..7098cc0 100644",
+        "index 519ec4f..7098cc0 100644",
+    ),
+    (
+        FileHeader,
+        "--- a/src/registry.rs",
+        "--- a/src/registry.rs",
+    ),
+    (
+        FileHeader,
+        "+++ b/src/registry.rs",
+        "+++ b/src/registry.rs",
+    ),
+    (
+        HunkHeader,
+        "@@ -400,6 +400,7 @@ impl Registry {",
+        "@@ -400,6 +400,7 @@ impl Registry {",
+    ),
+    (
+        Context,
+        "             .ok_or_else(|| Error::GrammarNotFound(options.lang.clone()))?;",
+        "            .ok_or_else(|| Error::GrammarNotFound(options.lang.clone()))?;",
+    ),
+    (
+        Plain,
+        "",
+        "",
+    ),
+    (
+        Context,
+        "         let normalized_content = normalize_string(content);",
+        "        let normalized_content = normalize_string(content);",
+    ),
+    (
+        Add,
+        "+        // TODO: remove diffs",
+        "        // TODO: remove diffs",
+    ),
+    (
+        Context,
+        "         let (tokens, scope_interner) = self.tokenize(grammar_id, &normalized_content);",
+        "        let (tokens, scope_interner) = self.tokenize(grammar_id, &normalized_content);",
+    ),
+    (
+        Plain,
+        "",
+        "",
+    ),
+    (
+        Context,
+        "         let merging_options = MergingOptions {",
+        "        let merging_options = MergingOptions {",
+    ),
+]

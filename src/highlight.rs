@@ -513,7 +513,9 @@ mod tests {
             theme_type: ThemeType::Dark,
             default_style,
             line_number_foreground: None,
-            highlight_background_color: None,
+            highlight_background: None,
+            diff_added_background: Color::DEFAULT_DIFF_ADDED_BG,
+            diff_removed_background: Color::DEFAULT_DIFF_REMOVED_BG,
             style_map,
             rules,
             rules_by_prefix,
@@ -623,6 +625,8 @@ mod tests {
                 background: "#1E1E1E".to_string(),
                 highlight_background: None,
                 line_number_foreground: None,
+                diff_added_background: None,
+                diff_removed_background: None,
             },
             token_colors: vec![
                 // Parent: constant - has both foreground and fontStyle
