@@ -240,9 +240,15 @@ pub struct CompiledTheme {
     /// Default style for tokens with no specific rules
     pub default_style: Style,
     /// Value of `editor.lineHighlightBackground`
-    pub highlight_background_color: Option<Color>,
+    pub highlight_background: Option<Color>,
     /// Value of `editorLineNumber.foreground`
     pub line_number_foreground: Option<Color>,
+    /// Value of `diffEditor.insertedLineBackground` or `diffEditor.insertedTextBackground`
+    /// or the VS Code default
+    pub diff_added_background: Color,
+    /// Value of `diffEditor.removedLineBackground` or `diffEditor.removedTextBackground`
+    /// or the VS Code default
+    pub diff_removed_background: Color,
     /// Theme rules sorted by specificity (most specific first)
     pub(crate) rules: Vec<CompiledThemeRule>,
     /// Color -> class name for CSS output
@@ -264,7 +270,7 @@ impl CompiledTheme {
 
         let foreground = Color::from_hex(&raw_theme.colors.foreground)?;
         let background = Color::from_hex(&raw_theme.colors.background)?;
-        let highlight_background_color = if let Some(bg) = raw_theme.colors.highlight_background {
+        let highlight_background = if let Some(bg) = raw_theme.colors.highlight_background {
             Some(Color::from_hex(&bg)?)
         } else {
             None
@@ -273,6 +279,16 @@ impl CompiledTheme {
             Some(Color::from_hex(&fg)?)
         } else {
             None
+        };
+        let diff_added_background = if let Some(bg) = raw_theme.colors.diff_added_background {
+            Color::from_hex(&bg)?
+        } else {
+            Color::DEFAULT_DIFF_ADDED_BG
+        };
+        let diff_removed_background = if let Some(bg) = raw_theme.colors.diff_removed_background {
+            Color::from_hex(&bg)?
+        } else {
+            Color::DEFAULT_DIFF_REMOVED_BG
         };
 
         let mut default_style = Style {
@@ -345,8 +361,10 @@ impl CompiledTheme {
             name: raw_theme.name,
             theme_type,
             default_style,
-            highlight_background_color,
+            highlight_background,
             line_number_foreground,
+            diff_added_background,
+            diff_removed_background,
             rules,
             style_map,
             rules_by_prefix,

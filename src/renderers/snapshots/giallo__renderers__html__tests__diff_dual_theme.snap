@@ -1,0 +1,12 @@
+---
+source: src/renderers/html.rs
+expression: html
+---
+<pre class="giallo" style="color-scheme: light dark; color: light-dark(#393A34, #DBD7CACC); background-color: light-dark(#FFFFFF, #000000);" ><code data-lang="rust"><span class="giallo-l giallo-diff-file"><span>diff --git a/src/main.rs b/src/main.rs</span></span>
+<span class="giallo-l giallo-diff-file"><span>--- a/src/main.rs</span></span>
+<span class="giallo-l giallo-diff-file"><span>+++ b/src/main.rs</span></span>
+<span class="giallo-l giallo-diff-hunk"><span>@@ -1,4 +1,4 @@ fn main() {</span></span>
+<span class="giallo-l"><span class="giallo-diff-marker"> </span><span style="color: light-dark(#1E754F, #4D9375);">fn</span><span style="color: light-dark(#59873A, #80A665);"> main</span><span style="color: light-dark(#999999, #444444);">(</span><span style="color: light-dark(#999999, #444444);">)</span><span style="color: light-dark(#999999, #444444);"> {</span></span>
+<span class="giallo-l giallo-diff-remove" style="background-color: light-dark(#AB595940, #AB595950);"><span class="giallo-diff-marker">-</span><span style="color: light-dark(#AB5959, #CB7676);">    let</span><span style="color: light-dark(#B07D48, #BD976A);"> x</span><span style="color: light-dark(#999999, #444444);"> =</span><span style="color: light-dark(#2F798A, #4C9A91);"> 1</span><span style="color: light-dark(#999999, #444444);">;</span></span>
+<span class="giallo-l giallo-diff-add" style="background-color: light-dark(#1C6B4830, #4D937550);"><span class="giallo-diff-marker">+</span><span style="color: light-dark(#AB5959, #CB7676);">    let</span><span style="color: light-dark(#B07D48, #BD976A);"> x</span><span style="color: light-dark(#999999, #444444);"> =</span><span style="color: light-dark(#2F798A, #4C9A91);"> 2</span><span style="color: light-dark(#999999, #444444);">;</span></span>
+<span class="giallo-l"><span class="giallo-diff-marker"> </span><span style="color: light-dark(#999999, #444444);">}</span></span></code></pre>

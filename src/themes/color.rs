@@ -31,6 +31,20 @@ impl Color {
         b: 0,
         a: 255,
     };
+    // #9bb95533
+    pub(crate) const DEFAULT_DIFF_ADDED_BG: Color = Color {
+        r: 155,
+        g: 185,
+        b: 85,
+        a: 51,
+    };
+    // #ff000033
+    pub(crate) const DEFAULT_DIFF_REMOVED_BG: Color = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 51,
+    };
 
     /// Outputs the hex value for that colour.
     #[inline]

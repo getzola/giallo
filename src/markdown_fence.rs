@@ -8,6 +8,8 @@ use std::ops::RangeInclusive;
 pub struct ParsedFence {
     /// Language in use, first word of the fence
     pub lang: String,
+    /// Whether this is a diff
+    pub diff: bool,
     /// Any known render options
     pub options: RenderOptions,
     /// Whatever we don't recognize
@@ -18,6 +20,7 @@ impl Default for ParsedFence {
     fn default() -> Self {
         Self {
             lang: PLAIN_GRAMMAR_NAME.to_string(),
+            diff: false,
             options: RenderOptions::default(),
             rest: BTreeMap::new(),
         }
@@ -60,6 +63,7 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
     let mut language = None;
     let mut options = RenderOptions::default();
     let mut rest = BTreeMap::new();
+    let mut diff = false;
 
     let trim_quotes = |s: &str| {
         s.trim()
@@ -92,6 +96,7 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
                     options.name = Some(trim_quotes(v));
                 }
             }
+            "diff" if language.is_some() => diff = true,
             "linenos" => options.show_line_numbers = true,
             "hl_lines" => {
                 if let Some(ranges_str) = value {
@@ -125,6 +130,7 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
 
     ParsedFence {
         lang: language.unwrap_or(PLAIN_GRAMMAR_NAME).to_string(),
+        diff,
         options,
         rest,
     }
@@ -206,9 +212,10 @@ mod tests {
     #[test]
     fn test_complex_combination() {
         let result = parse_markdown_fence(
-            "rust,linenos,linenostart=10,hl_lines=1-3 5,hide_lines=2,name=test,copy",
+            "rust,linenos,linenostart=10,hl_lines=1-3 5,hide_lines=2,name=test,copy,diff",
         );
         assert_eq!(result.lang, "rust");
+        assert!(result.diff);
         assert_eq!(result.options.name, Some("test".to_string()));
         assert!(result.options.show_line_numbers);
         assert_eq!(result.options.line_number_start, 10);

@@ -1,0 +1,31 @@
+---
+source: src/diff.rs
+expression: out
+---
+[
+    (
+        HunkHeader,
+        "@@ -1,2 +1,2 @@",
+        "@@ -1,2 +1,2 @@",
+    ),
+    (
+        Context,
+        " fn main() {",
+        "fn main() {",
+    ),
+    (
+        Remove,
+        "-}",
+        "}",
+    ),
+    (
+        NoNewline,
+        "\\ No newline at end of file",
+        "\\ No newline at end of file",
+    ),
+    (
+        Add,
+        "+}",
+        "}",
+    ),
+]
