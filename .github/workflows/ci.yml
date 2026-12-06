@@ -95,3 +95,4 @@ jobs:
           cargo run --release --example output_terminal --features="dump" -- grammars-themes/samples/javascript.sample javascript catppuccin-frappe
           cargo run --release --example output_terminal --features="dump" -- grammars-themes/samples/javascript.sample javascript catppuccin-frappe
           cargo run --release --example html_classes --features dump
+          cargo run --release --example diff --features dump
