@@ -92,7 +92,7 @@ impl TerminalRenderer {
 mod tests {
     use super::*;
     use crate::ThemeVariant;
-    use crate::registry::HighlightOptions;
+    use crate::highlight::HighlightOptions;
     use crate::test_utils::get_registry;
 
     #[test]

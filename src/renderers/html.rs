@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::diff::DiffLine;
-use crate::registry::HighlightedCode;
+use crate::highlight::HighlightedCode;
 use crate::renderers::RenderOptions;
 use crate::themes::css::{DARK_SUFFIX, LIGHT_SUFFIX};
 use crate::themes::{Color, ThemeVariant};
@@ -391,7 +391,7 @@ impl fmt::Display for HtmlEscaped<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::HighlightOptions;
+    use crate::highlight::HighlightOptions;
     use crate::test_utils::get_registry;
 
     #[test]

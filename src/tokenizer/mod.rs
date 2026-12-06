@@ -79,34 +79,39 @@ impl TokenAccumulator {
 #[derive(Debug)]
 pub struct Tokenizer<'g> {
     /// The index in the grammars vec below we will use to start the process
-    base_grammar_id: GrammarId,
+    pub(crate) base_grammar_id: GrammarId,
     /// All the grammars in the registry
     registry: &'g Registry,
     /// Used only for end/while patterns
     /// Some end patterns will change depending on backrefs so we might have multiple
     /// versions of the same regex in there
     /// Some regex content use backref so they are essentially dynamic patterns
-    scope_interner: ScopeInterner,
+    pub(crate) scope_interner: ScopeInterner,
     last_match_cache: LastMatchCache,
     injection_matchers: HashMap<ScopeListId, Vec<(InjectionPrecedence, Arc<RuleMatcher>)>>,
     current_line_byte_set: ByteSet,
+    root_scopes: ScopeListId,
+    stack: StateStack,
+    is_first_line: bool,
 }
 
 impl<'g> Tokenizer<'g> {
     pub fn new(base_grammar_id: GrammarId, registry: &'g Registry) -> Self {
+        let mut scope_interner = ScopeInterner::default();
+        let root_scopes =
+            scope_interner.push(EMPTY_SCOPE_LIST, registry.grammars[base_grammar_id].scope);
+
         Self {
             base_grammar_id,
             registry,
-            scope_interner: ScopeInterner::default(),
+            scope_interner,
             last_match_cache: LastMatchCache::default(),
             injection_matchers: HashMap::new(),
             current_line_byte_set: ByteSet::default(),
+            root_scopes,
+            stack: StateStack::new(base_grammar_id, root_scopes),
+            is_first_line: true,
         }
-    }
-
-    /// We need to extract the interner for the highlighter
-    pub(crate) fn into_scope_interner(self) -> ScopeInterner {
-        self.scope_interner
     }
 
     /// Matches injection patterns at the current position
@@ -508,7 +513,7 @@ impl<'g> Tokenizer<'g> {
                 let substring = &line[0..cap_end];
                 let last_match_cache = std::mem::take(&mut self.last_match_cache);
                 let line_byte_set = self.current_line_byte_set;
-                let (retokenized_acc, _) = self.tokenize_line(
+                let (retokenized_acc, _) = self.tokenize_line_with_stack(
                     retokenization_stack,
                     substring,
                     cap_start,
@@ -544,7 +549,7 @@ impl<'g> Tokenizer<'g> {
         }
     }
 
-    fn tokenize_line(
+    fn tokenize_line_with_stack(
         &mut self,
         stack: StateStack,
         line: &str,
@@ -714,49 +719,29 @@ impl<'g> Tokenizer<'g> {
         (accumulator, stack)
     }
 
-    pub(crate) fn tokenize_string(
-        &mut self,
-        text: &str,
-        diff_lines: &[DiffLine],
-    ) -> Vec<Vec<Token>> {
-        if text.is_empty() {
-            return vec![];
-        }
-
-        let root_scopes = self.scope_interner.push(
-            EMPTY_SCOPE_LIST,
-            self.registry.grammars[self.base_grammar_id].scope,
-        );
-        let mut stack = StateStack::new(self.base_grammar_id, root_scopes);
-        let mut lines_tokens = Vec::new();
-        let mut is_first_line = true;
-
-        // Split by lines and tokenize each line
-        for (i, line) in text.split('\n').enumerate() {
-            if let Some(d) = diff_lines.get(i)
-                && d.skip_highlighting()
-            {
-                lines_tokens.push(vec![Token {
-                    span: 0..line.len(),
-                    scopes: root_scopes,
-                }]);
-
-                // Since it might be a new diff in the same file, we reset the stack
-                if d.starts_new_snippet() {
-                    stack = StateStack::new(self.base_grammar_id, root_scopes);
-                }
-                continue;
+    pub(crate) fn tokenize_line(&mut self, line: &str, diff_line: Option<DiffLine>) -> Vec<Token> {
+        if let Some(d) = diff_line
+            && d.skip_highlighting()
+        {
+            // Since it might be a new diff in the same file, we reset the stack
+            if d.starts_new_snippet() {
+                self.stack = StateStack::new(self.base_grammar_id, self.root_scopes);
             }
-            // Always add a new line, some regex expect it
-            let line = format!("{line}\n");
-            let (mut acc, mut new_state) = self.tokenize_line(stack, &line, 0, is_first_line, true);
-            acc.finalize(line.len());
-            lines_tokens.push(acc.tokens);
-            new_state.reset();
-            stack = new_state;
-            is_first_line = false;
+            return vec![Token {
+                span: 0..line.len(),
+                scopes: self.root_scopes,
+            }];
         }
 
-        lines_tokens
+        // Always add a new line, some regex expect it
+        let line = format!("{line}\n");
+        let stack = std::mem::take(&mut self.stack);
+        let (mut acc, mut stack) =
+            self.tokenize_line_with_stack(stack, &line, 0, self.is_first_line, true);
+        acc.finalize(line.len());
+        stack.reset();
+        self.stack = stack;
+        self.is_first_line = false;
+        acc.tokens
     }
 }
