@@ -83,6 +83,10 @@ required-features = ["dump"]
 name = "html_classes"
 required-features = ["dump"]
 
+[[example]]
+name = "diff"
+required-features = ["dump"]
+
 [[bin]]
 name = "build-registry"
 path = "tools/build_registry.rs"
