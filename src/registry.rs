@@ -2,7 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::diff::{DiffLine, parse_diff};
+#[cfg(feature = "dump")]
+use serde::{Deserialize, Serialize};
+
+use crate::HighlightedCode;
+use crate::diff::parse_diff;
 use crate::error::{Error, GialloResult};
 use crate::grammars::caches::RegexCache;
 use crate::grammars::{
@@ -10,14 +14,12 @@ use crate::grammars::{
     MatchStrategy, NO_OP_GLOBAL_RULE_REF, Pattern, ROOT_RULE_ID, RawGrammar, Rule, RuleMatcher,
     resolve_external_references,
 };
-use crate::highlight::{HighlightedText, Highlighter, MergingOptions};
+use crate::highlight::{HighlightOptions, LineHighlighter};
+use crate::scope::Scope;
 #[cfg(feature = "dump")]
 use crate::scope::ScopeRepository;
-use crate::scope::{Scope, ScopeInterner};
 use crate::themes::css::{DARK_SUFFIX, LIGHT_SUFFIX};
 use crate::themes::{CompiledTheme, RawTheme, ThemeVariant};
-use crate::tokenizer::{Token, Tokenizer};
-use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "dump")]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -49,82 +51,6 @@ const BUILTIN_DATA: &[u8] = include_bytes!("../builtin.zst");
 
 /// The default grammar name, where nothing is highlighted
 pub const PLAIN_GRAMMAR_NAME: &str = "plain";
-
-/// Options for highlighting by the registry, NOT rendering.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HighlightOptions {
-    pub(crate) lang: String,
-    pub(crate) theme: ThemeVariant<String>,
-    pub(crate) merge_whitespaces: bool,
-    pub(crate) merge_same_style_tokens: bool,
-    pub(crate) fallback_to_plain: bool,
-    pub(crate) diff: bool,
-}
-
-impl HighlightOptions {
-    /// Creates a new highlight options with the given language and theme.
-    /// Language and themes are case-insensitive.
-    ///
-    /// For dual themes (light/dark), `merge_same_style_tokens` is automatically
-    /// disabled since tokens might get merged differently depending on theme.
-    /// Even if you set it back to `true`, it will be ignored when rendering.
-    pub fn new(lang: impl AsRef<str>, theme: ThemeVariant<&str>) -> Self {
-        let merge_same_style_tokens = matches!(theme, ThemeVariant::Single(_));
-        let theme = match theme {
-            ThemeVariant::Single(t) => ThemeVariant::Single(t.to_lowercase()),
-            ThemeVariant::Dual { light, dark } => ThemeVariant::Dual {
-                light: light.to_lowercase(),
-                dark: dark.to_lowercase(),
-            },
-        };
-        Self {
-            lang: lang.as_ref().to_lowercase(),
-            theme,
-            merge_same_style_tokens,
-            merge_whitespaces: true,
-            fallback_to_plain: false,
-            diff: false,
-        }
-    }
-
-    /// Whitespace tokens are merged with the next non-ws tokens.
-    pub fn merge_whitespace(mut self, value: bool) -> Self {
-        self.merge_whitespaces = value;
-        self
-    }
-
-    /// Merges tokens with the same style into a single token
-    pub fn merge_same_style_tokens(mut self, value: bool) -> Self {
-        self.merge_same_style_tokens = value;
-        self
-    }
-
-    /// Whether to fallback to the plain grammar if the requested
-    /// grammar is not found.
-    pub fn fallback_to_plain(mut self, value: bool) -> Self {
-        self.fallback_to_plain = value;
-        self
-    }
-
-    /// Whether we're highlighting a diff
-    pub fn diff(mut self, value: bool) -> Self {
-        self.diff = value;
-        self
-    }
-}
-
-/// Highlighted code with language, theme, and tokens
-#[derive(Debug, Clone)]
-pub struct HighlightedCode<'a> {
-    /// The requested language
-    pub language: &'a str,
-    /// The compiled theme(s) we got from the registry based on the requested themes
-    pub theme: ThemeVariant<&'a CompiledTheme>,
-    /// The generated tokens. Each line is a Vector
-    pub tokens: Vec<Vec<HighlightedText>>,
-    /// What each line from a diff pov
-    pub diff_lines: Vec<DiffLine>,
-}
 
 #[inline]
 pub(crate) fn normalize_string(s: &str) -> String {
@@ -344,17 +270,6 @@ impl Registry {
         ))
     }
 
-    pub(crate) fn tokenize(
-        &self,
-        grammar_id: GrammarId,
-        content: &str,
-        diff_lines: &[DiffLine],
-    ) -> (Vec<Vec<Token>>, ScopeInterner) {
-        let mut tokenizer = Tokenizer::new(grammar_id, self);
-        let tokens = tokenizer.tokenize_string(content, diff_lines);
-        (tokens, tokenizer.into_scope_interner())
-    }
-
     /// Gets the name and aliases of all grammars in the registry
     pub fn get_grammar_names(&'_ self) -> Vec<GrammarNameAndAliases<'_>> {
         self.grammars
@@ -385,17 +300,14 @@ impl Registry {
         self.themes.contains_key(name.to_lowercase().as_str())
     }
 
-    /// The main entry point for the actual giallo usage.
-    ///
-    /// This returns the raw output of the tokenizer + theme matching. It's up to you to use
-    /// a provided renderer or to use your own afterwards.
-    ///
-    /// Make sure `link_grammars` is called before calling `highlight`, this will error otherwise.
-    pub fn highlight(
+    /// Creates a new `LineHighlighter` to highlight a document line by line.
+    /// If you want to highlight a document and you already have all the content, use
+    /// `Registry::highlight` instead.
+    /// LineHighlighter does not support `diff`, use `Registry::highlight` as well.
+    pub fn line_highlighter(
         &self,
-        content: &str,
         options: &HighlightOptions,
-    ) -> GialloResult<HighlightedCode<'_>> {
+    ) -> GialloResult<LineHighlighter<'_>> {
         if !self.linked {
             return Err(Error::UnlinkedGrammars);
         }
@@ -411,64 +323,72 @@ impl Registry {
             })
             .ok_or_else(|| Error::GrammarNotFound(options.lang.clone()))?;
 
-        let normalized_content = normalize_string(content);
-
-        let (input, diff_lines) = if options.diff {
-            parse_diff(&normalized_content)
-        } else {
-            (normalized_content, Vec::new())
-        };
-        let (tokens, scope_interner) = self.tokenize(grammar_id, &input, &diff_lines);
-
-        let merging_options = MergingOptions {
-            merge_whitespaces: options.merge_whitespaces,
-            merge_same_style_tokens: options.merge_same_style_tokens,
-        };
-
-        match &options.theme {
+        let theme = match &options.theme {
             ThemeVariant::Single(theme_name) => {
                 let theme = self
                     .themes
                     .get(theme_name)
                     .ok_or_else(|| Error::ThemeNotFound(theme_name.clone()))?;
-
-                let mut highlighter = Highlighter::new(theme, &scope_interner);
-                let highlighted_tokens =
-                    highlighter.highlight_tokens(&input, tokens, merging_options);
-
-                Ok(HighlightedCode {
-                    language: &self.grammars[grammar_id].name,
-                    theme: ThemeVariant::Single(theme),
-                    tokens: highlighted_tokens,
-                    diff_lines,
-                })
+                ThemeVariant::Single(theme)
             }
             ThemeVariant::Dual { light, dark } => {
-                let light_theme = self
+                let light = self
                     .themes
                     .get(light)
                     .ok_or_else(|| Error::ThemeNotFound(light.clone()))?;
-                let dark_theme = self
+                let dark = self
                     .themes
                     .get(dark)
                     .ok_or_else(|| Error::ThemeNotFound(dark.clone()))?;
-
-                let mut highlighter =
-                    Highlighter::new_dual(light_theme, dark_theme, &scope_interner);
-                let highlighted_tokens =
-                    highlighter.highlight_tokens(&input, tokens, merging_options);
-
-                Ok(HighlightedCode {
-                    language: &self.grammars[grammar_id].name,
-                    theme: ThemeVariant::Dual {
-                        light: light_theme,
-                        dark: dark_theme,
-                    },
-                    tokens: highlighted_tokens,
-                    diff_lines,
-                })
+                ThemeVariant::Dual { light, dark }
             }
-        }
+        };
+        let merging_options = options.as_merge_options();
+        Ok(LineHighlighter::new(
+            self,
+            grammar_id,
+            theme,
+            merging_options,
+        ))
+    }
+
+    /// The main entry point for the actual giallo usage.
+    ///
+    /// This returns the raw output of the tokenizer + theme matching. It's up to you to use
+    /// a provided renderer or to use your own afterwards.
+    ///
+    /// Make sure `link_grammars` is called before calling `highlight`, this will error otherwise.
+    pub fn highlight(
+        &self,
+        content: &str,
+        options: &HighlightOptions,
+    ) -> GialloResult<HighlightedCode<'_>> {
+        let mut line_highlighter = self.line_highlighter(options)?;
+
+        let normalized = normalize_string(content);
+        let (input, diff_lines) = if options.diff {
+            parse_diff(&normalized)
+        } else {
+            (normalized, Vec::new())
+        };
+        let highlighted_tokens: Vec<_> = if input.is_empty() {
+            Vec::new()
+        } else {
+            input
+                .split('\n')
+                .enumerate()
+                .map(|(i, line)| {
+                    line_highlighter.highlight_diff_line(line, diff_lines.get(i).copied())
+                })
+                .collect()
+        };
+
+        Ok(HighlightedCode {
+            language: &self.grammars[line_highlighter.tokenizer.base_grammar_id].name,
+            theme: *line_highlighter.theme(),
+            tokens: highlighted_tokens,
+            diff_lines,
+        })
     }
 
     /// Will find all references to external grammars and use the correct target for them.
@@ -762,6 +682,7 @@ mod tests {
     use crate::scope::ScopeInterner;
     use crate::test_utils::get_registry;
     use crate::themes::font_style::FontStyle;
+    use crate::tokenizer::{Token, Tokenizer};
 
     fn format_highlighted_tokens(
         highlighted_tokens: &[Vec<HighlightedText>],
@@ -958,9 +879,12 @@ mod tests {
             let sample_path = format!("grammars-themes/samples/{grammar}.sample");
             println!("Checking {sample_path}");
             let sample_content = normalize_string(&fs::read_to_string(sample_path).unwrap());
-            let (tokens, scope_interner) =
-                registry.tokenize(registry.grammar_id_by_name[&grammar], &sample_content, &[]);
-            let out = format_tokens(&sample_content, &scope_interner, tokens);
+            let mut tokenizer = Tokenizer::new(registry.grammar_id_by_name[&grammar], &registry);
+            let tokens: Vec<_> = sample_content
+                .split('\n')
+                .map(|line| tokenizer.tokenize_line(line, None))
+                .collect();
+            let out = format_tokens(&sample_content, &tokenizer.scope_interner, tokens);
             assert_eq!(expected.trim(), out.trim());
         }
     }

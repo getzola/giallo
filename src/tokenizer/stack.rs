@@ -34,7 +34,7 @@ pub struct StackFrame {
 
 /// Keeps track of nested context as well as how to exit that context and the captures
 /// strings used in backreferences.
-#[derive(Clone)]
+#[derive(Clone, Debug, Default)]
 pub struct StateStack {
     /// Stack frames from root to current
     pub frames: Vec<StackFrame>,
