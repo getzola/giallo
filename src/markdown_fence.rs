@@ -1,7 +1,8 @@
-use crate::RenderOptions;
-use crate::registry::PLAIN_GRAMMAR_NAME;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
+
+use crate::RenderOptions;
+use crate::registry::PLAIN_GRAMMAR_NAME;
 
 /// A parsed code block parameters
 #[derive(Debug)]
@@ -10,6 +11,10 @@ pub struct ParsedFence {
     pub lang: String,
     /// Whether this is a diff
     pub diff: bool,
+    /// An optional file to include, with an optional anchor
+    /// Giallo does not do anything about that, it's up to the application to handle it in some way
+    /// Anchors
+    pub include: Option<(String, Option<String>)>,
     /// Any known render options
     pub options: RenderOptions,
     /// Whatever we don't recognize
@@ -20,6 +25,7 @@ impl Default for ParsedFence {
     fn default() -> Self {
         Self {
             lang: PLAIN_GRAMMAR_NAME.to_string(),
+            include: None,
             diff: false,
             options: RenderOptions::default(),
             rest: BTreeMap::new(),
@@ -64,6 +70,7 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
     let mut options = RenderOptions::default();
     let mut rest = BTreeMap::new();
     let mut diff = false;
+    let mut include = None;
 
     let trim_quotes = |s: &str| {
         s.trim()
@@ -94,6 +101,25 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
             "name" | "title" => {
                 if let Some(v) = value {
                     options.name = Some(trim_quotes(v));
+                }
+            }
+            "include" => {
+                if let Some(v) = value {
+                    let val = trim_quotes(v);
+                    if val.is_empty() {
+                        continue;
+                    }
+                    if let Some((file, anchor)) = val.rsplit_once('#') {
+                        if anchor.is_empty() {
+                            include = Some((file.to_string(), None));
+                        } else if file.is_empty() {
+                            continue;
+                        } else {
+                            include = Some((file.to_string(), Some(anchor.to_string())));
+                        }
+                    } else {
+                        include = Some((val, None));
+                    }
                 }
             }
             "diff" if language.is_some() => diff = true,
@@ -133,6 +159,7 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
         diff,
         options,
         rest,
+        include,
     }
 }
 
@@ -216,6 +243,7 @@ mod tests {
         );
         assert_eq!(result.lang, "rust");
         assert!(result.diff);
+        assert!(result.include.is_none());
         assert_eq!(result.options.name, Some("test".to_string()));
         assert!(result.options.show_line_numbers);
         assert_eq!(result.options.line_number_start, 10);
@@ -229,5 +257,23 @@ mod tests {
         let result = parse_markdown_fence(r#"rust,title="hello=world""#);
         assert_eq!(result.lang, "rust");
         assert_eq!(result.options.name, Some("hello=world".to_string()));
+    }
+
+    #[test]
+    fn test_include() {
+        let inputs = vec![
+            (
+                "@/hey.rs#anchor",
+                Some(("@/hey.rs".to_string(), Some("anchor".to_string()))),
+            ),
+            ("@/hey.rs", Some(("@/hey.rs".to_string(), None))),
+            ("", None),
+            ("hey.rs#", Some(("hey.rs".to_string(), None))),
+            ("#hey", None),
+        ];
+        for (input, expected) in inputs {
+            let result = parse_markdown_fence(&format!(r#"include="{input}""#));
+            assert_eq!(result.include, expected);
+        }
     }
 }
