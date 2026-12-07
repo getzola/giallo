@@ -55,6 +55,7 @@ fn parse_range(s: &str) -> Option<RangeInclusive<usize>> {
 /// Eg `rust,linenos,linenostart=10,hl_lines=1-3 5,hide_lines=2,name=test`
 ///
 /// Elements are split by `,` and the first element is the language.
+/// For values containing a `,`, wrap them in quotes `"`.
 ///
 /// For the rest, order does not matter but the following attributes are specific:
 /// - `linenos`: will set the options to show line numbers
@@ -75,13 +76,30 @@ pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
     let trim_quotes = |s: &str| {
         s.trim()
             .trim_start_matches('"')
-            .trim_start_matches('\'')
             .trim_end_matches('"')
-            .trim_end_matches('\'')
             .to_string()
     };
 
-    for token in fence.split(',') {
+    let mut items = Vec::new();
+    let mut curr = String::new();
+    let mut in_quotes = false;
+    for c in fence.chars() {
+        if c == '"' {
+            in_quotes = !in_quotes;
+            curr.push(c);
+            continue;
+        } else if c == ',' && !in_quotes {
+            items.push(curr);
+            curr = String::new();
+        } else {
+            curr.push(c);
+        }
+    }
+    if !curr.is_empty() {
+        items.push(curr);
+    }
+
+    for token in &items {
         let token = token.trim();
         if token.is_empty() {
             continue;
@@ -257,6 +275,13 @@ mod tests {
         let result = parse_markdown_fence(r#"rust,title="hello=world""#);
         assert_eq!(result.lang, "rust");
         assert_eq!(result.options.name, Some("hello=world".to_string()));
+    }
+
+    #[test]
+    fn ok_with_comma_in_value() {
+        let result = parse_markdown_fence(r#"rust,title="hello,world""#);
+        assert_eq!(result.lang, "rust");
+        assert_eq!(result.options.name, Some("hello,world".to_string()));
     }
 
     #[test]
