@@ -99,7 +99,7 @@ impl<'g> Tokenizer<'g> {
     pub fn new(base_grammar_id: GrammarId, registry: &'g Registry) -> Self {
         let mut scope_interner = ScopeInterner::default();
         let root_scopes =
-            scope_interner.push(EMPTY_SCOPE_LIST, registry.grammars[base_grammar_id].scope);
+            scope_interner.push(EMPTY_SCOPE_LIST, registry.grammar(base_grammar_id).scope);
 
         Self {
             base_grammar_id,
@@ -201,7 +201,7 @@ impl<'g> Tokenizer<'g> {
         let end_match = self.match_end_pattern(stack, line, pos, anchor_context);
         let rule_ref = stack.top().rule_ref;
         let apply_end_pattern_last =
-            self.registry.grammars[rule_ref.grammar].rules[rule_ref.rule].apply_end_pattern_last();
+            self.registry.grammar(rule_ref.grammar).rules[rule_ref.rule].apply_end_pattern_last();
         let end_start = end_match.as_ref().map(|m| {
             // Regular rules should win if apply_end_pattern_last is true so we add 1 to not
             // avoid a match at the same idx
@@ -290,7 +290,9 @@ impl<'g> Tokenizer<'g> {
 
         let mut while_frame_indices = Vec::new();
         for (i, frame) in stack.frames.iter().enumerate().take(stack.frames.len()) {
-            if let Some(Rule::BeginWhile(_)) = self.registry.grammars[frame.rule_ref.grammar]
+            if let Some(Rule::BeginWhile(_)) = self
+                .registry
+                .grammar(frame.rule_ref.grammar)
                 .rules
                 .get(frame.rule_ref.rule.as_index())
             {
@@ -307,7 +309,7 @@ impl<'g> Tokenizer<'g> {
         for &frame_idx in while_frame_indices.iter() {
             let frame = &stack.frames[frame_idx];
             let Rule::BeginWhile(b) =
-                &self.registry.grammars[frame.rule_ref.grammar].rules[frame.rule_ref.rule]
+                &self.registry.grammar(frame.rule_ref.grammar).rules[frame.rule_ref.rule]
             else {
                 unreachable!()
             };
@@ -332,8 +334,9 @@ impl<'g> Tokenizer<'g> {
 
                 acc.produce(absolute_start, frame.content_scopes);
                 // Handle while captures if they exist
-                if let Some(Rule::BeginWhile(begin_while_rule)) = self.registry.grammars
-                    [frame.rule_ref.grammar]
+                if let Some(Rule::BeginWhile(begin_while_rule)) = self
+                    .registry
+                    .grammar(frame.rule_ref.grammar)
                     .rules
                     .get(frame.rule_ref.rule.as_index())
                     && !begin_while_rule.while_captures.is_empty()
@@ -400,7 +403,7 @@ impl<'g> Tokenizer<'g> {
         if let Some(pattern) = resolved_pattern {
             self.registry.regex_cache.get_regex(pattern)
         } else {
-            self.registry.grammars[grammar_id].patterns[regex_id].regex(&self.registry.regex_cache)
+            self.registry.grammar(grammar_id).patterns[regex_id].regex(&self.registry.regex_cache)
         }
     }
 
@@ -412,7 +415,7 @@ impl<'g> Tokenizer<'g> {
         active_anchor: AnchorActive,
     ) -> Option<RuleMatch> {
         let rule_ref = stack.top().rule_ref;
-        let rule = &self.registry.grammars[rule_ref.grammar].rules[rule_ref.rule];
+        let rule = &self.registry.grammar(rule_ref.grammar).rules[rule_ref.rule];
 
         let compiled_re = match rule {
             Rule::BeginEnd(b) => match &stack.top().end_regex {
@@ -492,7 +495,7 @@ impl<'g> Tokenizer<'g> {
             }
 
             //  Check if it has captures. If it does we need to call tokenize_string
-            let rule = &self.registry.grammars[rule_ref.grammar].rules[rule_ref.rule];
+            let rule = &self.registry.grammar(rule_ref.grammar).rules[rule_ref.rule];
 
             if rule.has_patterns() {
                 let mut retokenization_stack = stack.clone();
@@ -588,8 +591,9 @@ impl<'g> Tokenizer<'g> {
 
                 // We matched the `end` for this rule, can only happen for BeginEnd rules
                 if m.rule_ref.rule == END_RULE_ID
-                    && let Rule::BeginEnd(b) = &self.registry.grammars[stack.top().rule_ref.grammar]
-                        .rules[stack.top().rule_ref.rule]
+                    && let Rule::BeginEnd(b) =
+                        &self.registry.grammar(stack.top().rule_ref.grammar).rules
+                            [stack.top().rule_ref.rule]
                 {
                     accumulator.produce(m.start, stack.top().content_scopes);
                     let popped_enter_position = stack.top().enter_position; // Save for infinite loop protection
@@ -619,7 +623,7 @@ impl<'g> Tokenizer<'g> {
                         break;
                     }
                 } else {
-                    let rule = &self.registry.grammars[m.rule_ref.grammar].rules[m.rule_ref.rule];
+                    let rule = &self.registry.grammar(m.rule_ref.grammar).rules[m.rule_ref.rule];
                     accumulator.produce(m.start, stack.top().content_scopes);
                     let mut new_scopes = stack.top().content_scopes;
                     new_scopes = self
@@ -639,7 +643,7 @@ impl<'g> Tokenizer<'g> {
                         |re_id: PatternId,
                          end_has_backrefs: bool,
                          begin_captures: &[Option<GlobalRuleRef>]| {
-                            let re = &self.registry.grammars[m.rule_ref.grammar].patterns[re_id];
+                            let re = &self.registry.grammar(m.rule_ref.grammar).patterns[re_id];
 
                             self.resolve_captures(
                                 &stack,

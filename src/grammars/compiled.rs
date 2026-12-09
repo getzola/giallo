@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ops::{Index, IndexMut};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::grammars::injections::{CompiledInjectionMatcher, parse_injection_selector};
 use crate::grammars::pattern::Pattern;
 use crate::grammars::raw::{Captures, RawGrammar, RawRule, Reference};
+use crate::registry::{GrammarEntry, Lazy};
 use crate::scope::Scope;
 
 pub(crate) static CAPTURING_NAME_RE: LazyLock<fancy_regex::Regex> =
@@ -418,7 +419,6 @@ pub struct CompiledGrammar {
     pub id: GrammarId,
     pub name: String,
     pub display_name: Option<String>,
-    pub aliases: Vec<String>,
     pub scope_name: String,
     pub scope: Scope,
     pub file_types: Vec<String>,
@@ -430,7 +430,6 @@ pub struct CompiledGrammar {
     // The fields below are only set for injection grammars, eg grammars that are not meant to be
     // used by themselves
     pub injection_selector: Vec<CompiledInjectionMatcher>,
-    pub inject_to: Vec<String>,
 }
 
 impl CompiledGrammar {
@@ -439,7 +438,6 @@ impl CompiledGrammar {
             id,
             name: raw.name,
             display_name: raw.display_name,
-            aliases: Vec::new(),
             scope_name: raw.scope_name.clone(),
             scope: Scope::new(&raw.scope_name)[0],
             file_types: raw.file_types,
@@ -451,7 +449,6 @@ impl CompiledGrammar {
                 .injection_selector
                 .map(|x| parse_injection_selector(&x))
                 .unwrap_or_default(),
-            inject_to: raw.inject_to,
             references: Vec::new(),
         };
 
@@ -885,11 +882,20 @@ impl CompiledGrammar {
 /// This is called by the registry, not by the grammar itself.
 pub(crate) fn resolve_external_references(
     index: usize,
-    grammars: &mut [CompiledGrammar],
+    grammars: &mut [GrammarEntry<Arc<Lazy<CompiledGrammar>>>],
     grammar_mapping: &HashMap<String, GrammarId>,
 ) {
+    // Something coming a drump is already linked
+    match grammars[index].grammar.value.get() {
+        Some(grammar) if !grammar.references.is_empty() => (),
+        _ => return,
+    }
+
     // This is called after local are resolved so there should be only external refs here
-    let references = std::mem::take(&mut grammars[index].references);
+    let grammar = Arc::make_mut(&mut grammars[index].grammar)
+        .get_mut()
+        .unwrap();
+    let references = std::mem::take(&mut grammar.references);
 
     for rep in references {
         let (grammar_name, repo_name) = match &rep.reference {
@@ -900,10 +906,10 @@ pub(crate) fn resolve_external_references(
 
         let mut resolved = NO_OP_GLOBAL_RULE_REF;
         if let Some(g_id) = grammar_mapping.get(grammar_name).copied()
-            && let Some(grammar) = grammars.get(g_id.as_index())
+            && let Some(entry) = grammars.get(g_id.as_index())
         {
             if let Some(repo_name) = repo_name {
-                for repo in &grammar.repositories {
+                for repo in &entry.grammar.get().repositories {
                     if let Some(r_id) = repo.get(repo_name) {
                         resolved = GlobalRuleRef {
                             grammar: g_id,
@@ -927,27 +933,19 @@ pub(crate) fn resolve_external_references(
             log::warn!("External grammar '{grammar_name}' not found in registry.");
         }
 
-        grammars[index].rules[rep.rule_id].replace_pattern(rep.index, resolved);
+        let grammar = Arc::make_mut(&mut grammars[index].grammar)
+            .get_mut()
+            .unwrap();
+        grammar.rules[rep.rule_id].replace_pattern(rep.index, resolved);
     }
 
-    grammars[index].remove_empty_rules();
+    let grammar = Arc::make_mut(&mut grammars[index].grammar)
+        .get_mut()
+        .unwrap();
+    grammar.remove_empty_rules();
 }
 
 // Index trait implementations for type-safe array access
-impl Index<GrammarId> for Vec<CompiledGrammar> {
-    type Output = CompiledGrammar;
-
-    fn index(&self, index: GrammarId) -> &Self::Output {
-        &self[index.as_index()]
-    }
-}
-
-impl IndexMut<GrammarId> for Vec<CompiledGrammar> {
-    fn index_mut(&mut self, index: GrammarId) -> &mut Self::Output {
-        &mut self[index.as_index()]
-    }
-}
-
 impl Index<RuleId> for Vec<Rule> {
     type Output = Rule;
 
