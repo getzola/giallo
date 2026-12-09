@@ -42,8 +42,8 @@ pub use highlight::{HighlightOptions, HighlightedCode, HighlightedText, LineHigh
 pub use markdown_fence::{ParsedFence, parse_markdown_fence};
 pub use registry::{PLAIN_GRAMMAR_NAME, Registry};
 pub use renderers::{
-    RenderOptions, html::DataAttrPosition, html::ExtraHtmlContent, html::HtmlRenderer,
-    terminal::TerminalRenderer,
+    DiffLineNumbers, RenderOptions, html::DataAttrPosition, html::ExtraHtmlContent,
+    html::HtmlRenderer, terminal::TerminalRenderer,
 };
 pub use themes::{Color, CompiledTheme, FontStyle, Style, ThemeVariant};
 

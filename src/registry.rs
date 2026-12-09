@@ -886,4 +886,24 @@ mod tests {
             assert_eq!(expected.trim(), out.trim());
         }
     }
+
+    #[test]
+    fn handles_diff_stack_correctly() {
+        let registry = get_registry();
+        let options = HighlightOptions::new("rust", ThemeVariant::Single("vitesse-black"));
+
+        let diff = "-/* old comment\n+/* new comment\n  * shared body\n  */\n fn main() {}";
+        let new_file = "/* new comment\n * shared body\n */\nfn main() {}";
+
+        let highlighted_diff = registry
+            .highlight(diff, &options.clone().diff(true))
+            .unwrap();
+        let highlighted_new_file = registry.highlight(new_file, &options).unwrap();
+
+        // Everything but the removed line should be highlighted like the new file
+        assert_eq!(
+            highlighted_diff.tokens[1..],
+            highlighted_new_file.tokens[..]
+        );
+    }
 }

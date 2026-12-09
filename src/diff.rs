@@ -1,3 +1,10 @@
+use std::sync::LazyLock;
+
+static GIT_HUNK_REGEX: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
+    fancy_regex::Regex::new(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+        .expect("Invalid selector regex")
+});
+
 /// A diff has a few pieces and we need to know before the tokenizer
 /// whether to even bother highlighting a line as well as removing the +/- in the code
 #[derive(Debug, PartialEq, Copy, Clone)]
@@ -8,7 +15,12 @@ pub enum DiffLine {
     /// Line starting  with `-`
     Remove,
     /// The line starting with eg `@@ -32,6 +32,7 @@ mod highlight;`
-    HunkHeader,
+    HunkHeader {
+        /// The hunk old starting line, 32 in the example (-32,6)
+        old_start: usize,
+        /// The hunk new starting line, 32 in the example (+32,7)
+        new_start: usize,
+    },
     /// The git diff heeder output, like (each is a line)
     ///
     /// ```diff
@@ -31,13 +43,13 @@ impl DiffLine {
     pub(crate) fn skip_highlighting(&self) -> bool {
         matches!(
             self,
-            DiffLine::HunkHeader | DiffLine::FileHeader | DiffLine::NoNewline
+            DiffLine::HunkHeader { .. } | DiffLine::FileHeader | DiffLine::NoNewline
         )
     }
 
     /// Whether the code after that line should start a new tokenization
     pub(crate) fn starts_new_snippet(&self) -> bool {
-        matches!(self, DiffLine::HunkHeader | DiffLine::FileHeader)
+        matches!(self, DiffLine::HunkHeader { .. } | DiffLine::FileHeader)
     }
 
     /// The class used in HTML
@@ -45,7 +57,7 @@ impl DiffLine {
         match self {
             DiffLine::Add => "giallo-diff-add",
             DiffLine::Remove => "giallo-diff-remove",
-            DiffLine::HunkHeader => "giallo-diff-hunk",
+            DiffLine::HunkHeader { .. } => "giallo-diff-hunk",
             DiffLine::FileHeader => "giallo-diff-file",
             DiffLine::NoNewline => "giallo-diff-no-newline",
             _ => "",
@@ -63,6 +75,47 @@ impl DiffLine {
     }
 }
 
+fn parse_hunk(line: &str) -> Option<(usize, usize)> {
+    let caps = GIT_HUNK_REGEX.captures(line).ok()??;
+    Some((caps[1].parse().ok()?, caps[2].parse().ok()?))
+}
+
+/// We can compute the line numbers from the parsed hunk (if we have one)
+/// This is only used when showing line numbers in the HTML rendered for now.
+pub(crate) fn get_diff_line_numbers(
+    diff_lines: &[DiffLine],
+    line_start_num: usize,
+) -> Vec<(Option<usize>, Option<usize>)> {
+    let (mut old, mut new) = (line_start_num, line_start_num);
+    diff_lines
+        .iter()
+        .map(|d| match d {
+            DiffLine::HunkHeader {
+                old_start,
+                new_start,
+            } => {
+                old = *old_start;
+                new = *new_start;
+                (None, None)
+            }
+            DiffLine::FileHeader | DiffLine::NoNewline => (None, None),
+            DiffLine::Context | DiffLine::Plain => {
+                old += 1;
+                new += 1;
+                (Some(old - 1), Some(new - 1))
+            }
+            DiffLine::Add => {
+                new += 1;
+                (None, Some(new - 1))
+            }
+            DiffLine::Remove => {
+                old += 1;
+                (Some(old - 1), None)
+            }
+        })
+        .collect()
+}
+
 /// This assumes that the text is normalized and that `diff` is enabled
 /// This returns for each line the diff context if there is one
 pub(crate) fn parse_diff(text: &str) -> (String, Vec<DiffLine>) {
@@ -72,9 +125,12 @@ pub(crate) fn parse_diff(text: &str) -> (String, Vec<DiffLine>) {
     let mut diff_lines: Vec<_> = text
         .split('\n')
         .map(|line| {
-            if line.starts_with("@@ ") {
+            if let Some((old_start, new_start)) = parse_hunk(line) {
                 in_git_header = false;
-                DiffLine::HunkHeader
+                DiffLine::HunkHeader {
+                    old_start,
+                    new_start,
+                }
             } else if in_git_header || line.starts_with("diff --git ") {
                 in_git_header = true;
                 DiffLine::FileHeader
@@ -118,6 +174,24 @@ pub(crate) fn parse_diff(text: &str) -> (String, Vec<DiffLine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn can_parse_git_hunk() {
+        let inputs = [
+            ("@@ -400,6 +400,7 @@ impl Registry {", Some((400, 400))),
+            ("@@ -0,0 +1,3 @@", Some((0, 1))),
+            ("@@ -1,3 +0,0 @@", Some((1, 0))),
+            ("@@ -1 +1 @@", Some((1, 1))),
+            ("@@ -3,2 +3 @@", Some((3, 3))),
+            ("@@ fn @@", None),
+            ("@@ -a,2 +b @@", None),
+        ];
+
+        for (input, expected) in inputs {
+            println!("{input}");
+            assert_eq!(parse_hunk(input), expected);
+        }
+    }
 
     #[test]
     fn can_parse_diff() {

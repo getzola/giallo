@@ -92,6 +92,8 @@ pub struct Tokenizer<'g> {
     current_line_byte_set: ByteSet,
     root_scopes: ScopeListId,
     stack: StateStack,
+    /// Used only on diff mode to highlight the removed lines
+    old_stack: Option<StateStack>,
     is_first_line: bool,
 }
 
@@ -110,6 +112,7 @@ impl<'g> Tokenizer<'g> {
             current_line_byte_set: ByteSet::default(),
             root_scopes,
             stack: StateStack::new(base_grammar_id, root_scopes),
+            old_stack: None,
             is_first_line: true,
         }
     }
@@ -730,7 +733,17 @@ impl<'g> Tokenizer<'g> {
             // Since it might be a new diff in the same file, we reset the stack
             if d.starts_new_snippet() {
                 self.stack = StateStack::new(self.base_grammar_id, self.root_scopes);
+                self.old_stack = None;
+                if let DiffLine::HunkHeader {
+                    old_start,
+                    new_start,
+                } = d
+                {
+                    // not perfect (eg some issues with -U0) but good enough for most cases
+                    self.is_first_line = old_start == 1 || new_start == 1;
+                }
             }
+
             return vec![Token {
                 span: 0..line.len(),
                 scopes: self.root_scopes,
@@ -739,6 +752,26 @@ impl<'g> Tokenizer<'g> {
 
         // Always add a new line, some regex expect it
         let line = format!("{line}\n");
+
+        // We do keep a separate stack to tokenize removed lines so it doesn't interfere with
+        // added lines
+        if diff_line == Some(DiffLine::Remove) {
+            let is_first_line = self.is_first_line && self.old_stack.is_none();
+            let old_stack = self.old_stack.take().unwrap_or_else(|| self.stack.clone());
+            let (mut acc, mut old_stack) =
+                self.tokenize_line_with_stack(old_stack, &line, 0, is_first_line, true);
+            acc.finalize(line.len());
+            old_stack.reset();
+            self.old_stack = Some(old_stack);
+            return acc.tokens;
+        } else if diff_line == Some(DiffLine::Add) {
+            if self.old_stack.is_none() {
+                self.old_stack = Some(self.stack.clone());
+            }
+        } else {
+            self.old_stack = None;
+        }
+
         let stack = std::mem::take(&mut self.stack);
         let (mut acc, mut stack) =
             self.tokenize_line_with_stack(stack, &line, 0, self.is_first_line, true);

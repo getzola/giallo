@@ -62,6 +62,8 @@ fn parse_range(s: &str) -> Option<RangeInclusive<usize>> {
 /// - `linenostart=n`: will the options line number start to `n`
 /// - `hl_lines=1-3 5`: will highlight those lines. Ranges are 1 inclusive and separated by spaces
 /// - `hide_lines`: will hide those lines. Ranges are 1 inclusive and separated by spaces
+/// - `diff`: will highlight it as a diff. If it's a git hunk with line information,
+///   it will ignore `linenostart`
 pub fn parse_markdown_fence(fence: &str) -> ParsedFence {
     if fence.trim().is_empty() {
         return ParsedFence::default();
