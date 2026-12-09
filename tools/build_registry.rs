@@ -140,7 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Serialize Registry to compressed bitcode format
     println!("\nSerializing Registry with bitcode + zstd compression...");
 
-    let buf = registry.dump()?;
+    let buf = registry.dump();
     let compressed_size = buf.len();
 
     let compressed_mb = compressed_size as f64 / (1024.0 * 1024.0);

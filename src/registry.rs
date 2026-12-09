@@ -1,9 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
-
-#[cfg(feature = "dump")]
-use serde::{Deserialize, Serialize};
+use std::sync::{Arc, OnceLock};
 
 use crate::HighlightedCode;
 use crate::diff::parse_diff;
@@ -16,38 +13,52 @@ use crate::grammars::{
 };
 use crate::highlight::{HighlightOptions, LineHighlighter};
 use crate::scope::Scope;
-#[cfg(feature = "dump")]
-use crate::scope::ScopeRepository;
 use crate::themes::css::{DARK_SUFFIX, LIGHT_SUFFIX};
 use crate::themes::{CompiledTheme, RawTheme, ThemeVariant};
+use serde::de::DeserializeOwned;
 
-#[cfg(feature = "dump")]
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct Dump {
-    grammars: Vec<CompiledGrammar>,
-    themes: Vec<CompiledTheme>,
-    atoms: Vec<String>,
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct GrammarEntry<G> {
+    pub name: String,
+    pub scope_name: String,
+    pub aliases: Vec<String>,
+    pub inject_to: Vec<String>,
+    pub grammar: G,
 }
 
-#[cfg(feature = "dump")]
-impl Dump {
-    pub fn restore(self) -> (Registry, ScopeRepository) {
-        let registry = Registry::restore(self.grammars, self.themes);
-        let scope_repo = ScopeRepository::from_atoms(self.atoms);
-        (registry, scope_repo)
-    }
+#[derive(Debug, Clone)]
+pub(crate) struct ThemeEntry {
+    pub name: String, // original case, for get_theme_names
+    pub theme: Arc<Lazy<CompiledTheme>>,
+}
 
-    pub fn build(registry: &Registry, scope_repo: &ScopeRepository) -> Self {
-        Dump {
-            grammars: registry.grammars.clone(),
-            themes: registry.themes.values().cloned().collect(),
-            atoms: scope_repo.atoms.clone(),
+#[derive(Debug, Clone)]
+pub(crate) struct Lazy<T> {
+    pub(crate) value: OnceLock<T>,
+    pub(crate) blob: Vec<u8>,
+}
+
+impl<T: DeserializeOwned> Lazy<T> {
+    pub fn ready(value: T) -> Self {
+        Self {
+            value: OnceLock::from(value),
+            blob: Vec::new(),
         }
     }
-}
 
-#[cfg(feature = "dump")]
-const BUILTIN_DATA: &[u8] = include_bytes!("../builtin.zst");
+    #[cfg(not(feature = "dump"))]
+    pub fn get(&self) -> &T {
+        self.value
+            .get()
+            .expect("slots are always ready without the dump feature")
+    }
+
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.value.get_mut()
+    }
+}
 
 /// The default grammar name, where nothing is highlighted
 pub const PLAIN_GRAMMAR_NAME: &str = "plain";
@@ -70,18 +81,18 @@ pub struct GrammarNameAndAliases<'a> {
 #[derive(Debug, Default)]
 pub struct Registry {
     // Vector of compiled grammars for ID-based access
-    pub(crate) grammars: Vec<CompiledGrammar>,
+    pub(crate) grammars: Vec<GrammarEntry<Arc<Lazy<CompiledGrammar>>>>,
     // grammar scope name -> grammar ID lookup for string-based access
     // this is used internally only by grammars
-    grammar_id_by_scope_name: HashMap<String, GrammarId>,
+    pub(crate) grammar_id_by_scope_name: HashMap<String, GrammarId>,
     // grammar name -> grammar ID lookup for string-based access
     // this is the name that end user will refer to
     pub(crate) grammar_id_by_name: HashMap<String, GrammarId>,
     // name given by user -> theme
-    themes: HashMap<String, CompiledTheme>,
+    pub(crate) themes: HashMap<String, ThemeEntry>,
     // grammar ID quick lookup to find which external grammars can be loaded for each grammar
     // Most of the inner vecs will be empty since few grammars use injectTo
-    injections_by_grammar: Vec<HashSet<GrammarId>>,
+    pub(crate) injections_by_grammar: Vec<HashSet<GrammarId>>,
     // Once a registry has linked grammars, it's not possible to replace existing grammars.
     linked: bool,
     // We cache each static regex/regexset in there.
@@ -112,55 +123,33 @@ impl Clone for Registry {
 }
 
 impl Registry {
-    #[cfg(feature = "dump")]
-    /// Restore a registry from a list of grammars and themes.
-    /// This is used in loading dumps.
-    fn restore(grammars: Vec<CompiledGrammar>, all_themes: Vec<CompiledTheme>) -> Self {
-        let mut grammar_id_by_scope_name = HashMap::with_capacity(grammars.len());
-        let mut grammar_id_by_name = HashMap::with_capacity(grammars.len());
-        let mut injections_by_grammar = Vec::with_capacity(grammars.len());
-        let mut themes = HashMap::with_capacity(all_themes.len());
-
-        for grammar in &grammars {
-            grammar_id_by_scope_name.insert(grammar.scope_name.to_lowercase(), grammar.id);
-            grammar_id_by_name.insert(grammar.name.to_lowercase(), grammar.id);
-            for alias in &grammar.aliases {
-                grammar_id_by_name.insert(alias.clone(), grammar.id);
-            }
-            injections_by_grammar.push(HashSet::with_capacity(grammar.injections.len()));
-        }
-
-        for theme in all_themes {
-            themes.insert(theme.name.to_lowercase(), theme);
-        }
-
-        let mut this = Self {
-            grammars,
-            grammar_id_by_scope_name,
-            grammar_id_by_name,
-            themes,
-            injections_by_grammar,
-            linked: false,
-            regex_cache: Arc::new(RegexCache::default()),
-            matcher_cache: papaya::HashMap::new(),
-            injection_matcher_cache: papaya::HashMap::new(),
-        };
-        this.link_grammars();
-
-        this
+    #[inline]
+    pub(crate) fn grammar(&self, id: GrammarId) -> &CompiledGrammar {
+        self.grammars[id.as_index()].grammar.get()
     }
 
-    fn add_grammar_from_raw(&mut self, raw_grammar: RawGrammar) -> GialloResult<()> {
+    fn theme(&self, name: &str) -> Option<&CompiledTheme> {
+        self.themes.get(name).map(|t| t.theme.get())
+    }
+
+    fn add_grammar_from_raw(&mut self, mut raw_grammar: RawGrammar) -> GialloResult<()> {
         if self.linked && self.grammar_id_by_name.contains_key(&raw_grammar.name) {
             return Err(Error::ReplacingGrammarPostLinking(
                 raw_grammar.name.to_owned(),
             ));
         }
         let grammar_id = GrammarId(self.grammars.len() as u16);
+        let inject_to = std::mem::take(&mut raw_grammar.inject_to);
         let grammar = CompiledGrammar::from_raw_grammar(raw_grammar, grammar_id);
         let grammar_name = grammar.name.to_lowercase();
-        let grammar_scope_name = grammar.scope_name.clone();
-        self.grammars.push(grammar);
+        let grammar_scope_name = grammar.scope_name.to_lowercase();
+        self.grammars.push(GrammarEntry {
+            name: grammar.name.clone(),
+            scope_name: grammar.scope_name.clone(),
+            aliases: Vec::new(),
+            inject_to,
+            grammar: Arc::new(Lazy::ready(grammar)),
+        });
         self.grammar_id_by_scope_name
             .insert(grammar_scope_name, grammar_id);
         self.grammar_id_by_name.insert(grammar_name, grammar_id);
@@ -212,8 +201,13 @@ impl Registry {
 
     fn add_theme_from_raw(&mut self, raw_theme: RawTheme) -> GialloResult<()> {
         let compiled_theme = raw_theme.compile()?;
-        self.themes
-            .insert(compiled_theme.name.to_lowercase(), compiled_theme);
+        self.themes.insert(
+            compiled_theme.name.to_lowercase(),
+            ThemeEntry {
+                name: compiled_theme.name.clone(),
+                theme: Arc::new(Lazy::ready(compiled_theme)),
+            },
+        );
         Ok(())
     }
 
@@ -236,8 +230,7 @@ impl Registry {
     /// which allows JavaScript-based theme switching.
     pub fn generate_css(&self, theme_name: &str, prefix: &str) -> GialloResult<String> {
         let theme = self
-            .themes
-            .get(theme_name.to_lowercase().as_str())
+            .theme(theme_name.to_lowercase().as_str())
             .ok_or_else(|| Error::ThemeNotFound(theme_name.to_string()))?;
         Ok(crate::themes::css::generate_css(theme, prefix))
     }
@@ -255,12 +248,10 @@ impl Registry {
         prefix: &str,
     ) -> GialloResult<(String, String)> {
         let lt = self
-            .themes
-            .get(light_theme.to_lowercase().as_str())
+            .theme(light_theme.to_lowercase().as_str())
             .ok_or_else(|| Error::ThemeNotFound(light_theme.to_string()))?;
         let dt = self
-            .themes
-            .get(dark_theme.to_lowercase().as_str())
+            .theme(dark_theme.to_lowercase().as_str())
             .ok_or_else(|| Error::ThemeNotFound(dark_theme.to_string()))?;
         let lp = format!("{prefix}{LIGHT_SUFFIX}");
         let dp = format!("{prefix}{DARK_SUFFIX}");
@@ -326,19 +317,16 @@ impl Registry {
         let theme = match &options.theme {
             ThemeVariant::Single(theme_name) => {
                 let theme = self
-                    .themes
-                    .get(theme_name)
+                    .theme(theme_name)
                     .ok_or_else(|| Error::ThemeNotFound(theme_name.clone()))?;
                 ThemeVariant::Single(theme)
             }
             ThemeVariant::Dual { light, dark } => {
                 let light = self
-                    .themes
-                    .get(light)
+                    .theme(light)
                     .ok_or_else(|| Error::ThemeNotFound(light.clone()))?;
                 let dark = self
-                    .themes
-                    .get(dark)
+                    .theme(dark)
                     .ok_or_else(|| Error::ThemeNotFound(dark.clone()))?;
                 ThemeVariant::Dual { light, dark }
             }
@@ -384,7 +372,7 @@ impl Registry {
         };
 
         Ok(HighlightedCode {
-            language: &self.grammars[line_highlighter.tokenizer.base_grammar_id].name,
+            language: &self.grammars[line_highlighter.tokenizer.base_grammar_id.as_index()].name,
             theme: *line_highlighter.theme(),
             tokens: highlighted_tokens,
             diff_lines,
@@ -397,10 +385,9 @@ impl Registry {
         for i in 0..self.grammars.len() {
             resolve_external_references(i, &mut self.grammars, &self.grammar_id_by_scope_name);
 
-            let grammar = &self.grammars[i];
-            for inject_to in &grammar.inject_to {
+            for inject_to in &self.grammars[i].inject_to {
                 if let Some(g_id) = self.grammar_id_by_scope_name.get(&inject_to.to_lowercase()) {
-                    self.injections_by_grammar[g_id.as_index()].insert(grammar.id);
+                    self.injections_by_grammar[g_id.as_index()].insert(GrammarId(i as u16));
                 }
             }
         }
@@ -426,7 +413,7 @@ impl Registry {
         }
         visited.insert(rule_ref);
 
-        let grammar = &self.grammars[rule_ref.grammar];
+        let grammar = self.grammar(rule_ref.grammar);
         let rule = &grammar.rules[rule_ref.rule];
         match rule {
             Rule::Match(Match { pattern_id, .. }) => {
@@ -466,7 +453,7 @@ impl Registry {
         base_grammar_id: GrammarId,
         rule_ref: GlobalRuleRef,
     ) -> Vec<(GlobalRuleRef, &Pattern)> {
-        let grammar = &self.grammars[rule_ref.grammar];
+        let grammar = self.grammar(rule_ref.grammar);
         let base_patterns: &[GlobalRuleRef] = match &grammar.rules[rule_ref.rule] {
             Rule::IncludeOnly(a) => &a.patterns,
             Rule::BeginEnd(a) => &a.patterns,
@@ -478,7 +465,7 @@ impl Registry {
     }
 
     pub(crate) fn has_injection_patterns(&self, grammar_id: GrammarId) -> bool {
-        !self.grammars[grammar_id].injections.is_empty()
+        !self.grammar(grammar_id).injections.is_empty()
             || !self.injections_by_grammar[grammar_id.as_index()].is_empty()
     }
 
@@ -490,7 +477,7 @@ impl Registry {
         let mut left = Vec::new();
         let mut right = Vec::new();
 
-        for (matchers, rule) in &self.grammars[target_grammar_id].injections {
+        for (matchers, rule) in &self.grammar(target_grammar_id).injections {
             for matcher in matchers {
                 if matcher.matches(scope_stack) {
                     match matcher.precedence() {
@@ -503,7 +490,7 @@ impl Registry {
 
         // Get external injection grammars for the target grammar
         for &injector_id in &self.injections_by_grammar[target_grammar_id.as_index()] {
-            let injector = &self.grammars[injector_id];
+            let injector = self.grammar(injector_id);
 
             if let Some(matcher) = injector
                 .injection_selector
@@ -544,9 +531,11 @@ impl Registry {
     pub fn clear_caches(&mut self) {
         self.clear_matcher_cache();
         self.regex_cache.clear();
-        for grammar in &mut self.grammars {
-            for pattern in &mut grammar.patterns {
-                pattern.reset();
+        for entry in &mut self.grammars {
+            if let Some(grammar) = Arc::make_mut(&mut entry.grammar).get_mut() {
+                for pattern in &mut grammar.patterns {
+                    pattern.reset();
+                }
             }
         }
     }
@@ -618,58 +607,6 @@ impl Registry {
             .get_or_insert(cache_key, rule_matcher, &guard);
 
         Arc::clone(inserted)
-    }
-
-    #[cfg(feature = "dump")]
-    /// Dump the registry + scope repository to a binary file that can be loaded later.
-    pub fn dump(&self) -> GialloResult<Vec<u8>> {
-        use crate::scope::lock_global_scope_repo;
-        if self.linked {
-            return Err(Error::DumpAfterLinking);
-        }
-
-        let dump = {
-            let scope_repo = lock_global_scope_repo();
-            Dump::build(self, &scope_repo)
-        };
-
-        let bitcode_data = bitcode::serialize(&dump)?;
-        let compressed = zstd::encode_all(bitcode_data.as_slice(), 5)?;
-
-        Ok(compressed)
-    }
-
-    #[cfg(feature = "dump")]
-    /// Loads a byte slice from a dump.
-    pub fn load(buf: &[u8]) -> GialloResult<Self> {
-        use crate::scope::replace_global_scope_repo;
-        use std::io::Read;
-
-        let mut decoder = zstd::Decoder::new(buf)?;
-        let mut data = Vec::new();
-        decoder.read_to_end(&mut data)?;
-        let dump: Dump = bitcode::deserialize(&data)?;
-        let (registry, scope_repo) = dump.restore();
-        replace_global_scope_repo(scope_repo);
-
-        Ok(registry)
-    }
-
-    #[cfg(feature = "dump")]
-    /// Read a binary dump from giallo and load registry + scope repository from it
-    /// This is a no-op when called multiple times: eg if you have multiple threads all trying
-    /// to call Registry::load_from_file, only the first one will actually load things.
-    pub fn load_from_file(path: impl AsRef<Path>) -> GialloResult<Self> {
-        let compressed_data = std::fs::read(path)?;
-        Self::load(&compressed_data)
-    }
-
-    #[cfg(feature = "dump")]
-    /// Load the builtin registry containing all grammars and themes from grammars-themes
-    /// This is a no-op when called multiple times: eg if you have multiple threads all trying
-    /// to call Registry::builtin, only the first one will actually load things.
-    pub fn builtin() -> GialloResult<Self> {
-        Self::load(BUILTIN_DATA)
     }
 }
 
@@ -837,7 +774,7 @@ mod tests {
         registry.add_alias("shellscript", "bash");
         assert!(registry.contains_grammar("bash"));
 
-        let dumped = registry.dump().unwrap();
+        let dumped = registry.dump();
         let restored = Registry::load(&dumped).unwrap();
 
         assert!(restored.contains_grammar("bash"));

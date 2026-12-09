@@ -29,6 +29,8 @@ mod scope;
 mod themes;
 
 mod diff;
+#[cfg(feature = "dump")]
+mod dump;
 mod highlight;
 mod markdown_fence;
 mod renderers;
