@@ -17,9 +17,7 @@ const ZSTD_LEVEL: i32 = 5;
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     let bitcode_data = bitcode::serialize(value).expect("failed to serialize bitcode");
-    let blob =
-        zstd::encode_all(bitcode_data.as_slice(), ZSTD_LEVEL).expect("failed to encode zstd");
-    blob
+    zstd::encode_all(bitcode_data.as_slice(), ZSTD_LEVEL).expect("failed to encode zstd")
 }
 
 fn decode<T: DeserializeOwned>(blob: &[u8]) -> T {
