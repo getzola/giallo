@@ -89,14 +89,14 @@ impl Dump {
 /// All the dump related fn so we don't have to use feature flags in registry.rs and it's
 /// smaller overall
 impl Registry {
-    /// TODO
+    /// Dump the registry + scope repository to a binary file that can be loaded later.
     pub fn dump(&mut self) -> Vec<u8> {
         self.link_grammars();
         let dump = Dump::build(self);
         bitcode::serialize(&dump).expect("failed to serialize bitcode")
     }
 
-    /// TODO
+    /// Loads a registry from a binary dump.
     pub fn load(buf: &[u8]) -> GialloResult<Self> {
         let dump: Dump = bitcode::deserialize(buf)?;
         replace_global_scope_repo(ScopeRepository::from_atoms(dump.atoms));
@@ -140,13 +140,13 @@ impl Registry {
         Ok(registry)
     }
 
-    /// TODO
+    /// Read a binary dump from giallo and load registry + scope repository from it
     pub fn load_from_file(path: impl AsRef<Path>) -> GialloResult<Self> {
         let buf = std::fs::read(path)?;
         Self::load(&buf)
     }
 
-    /// TODO
+    /// Load the builtin registry containing all grammars and themes from grammars-themes
     pub fn builtin() -> GialloResult<Self> {
         Self::load(BUILTIN_DATA)
     }

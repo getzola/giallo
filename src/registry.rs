@@ -37,6 +37,7 @@ pub(crate) struct ThemeEntry {
 #[derive(Debug, Clone)]
 pub(crate) struct Lazy<T> {
     pub(crate) value: OnceLock<T>,
+    #[allow(dead_code)]
     pub(crate) blob: Vec<u8>,
 }
 
