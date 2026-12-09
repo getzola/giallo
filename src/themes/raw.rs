@@ -72,6 +72,8 @@ pub struct Colors {
     pub background: String,
     pub highlight_background: Option<String>,
     pub line_number_foreground: Option<String>,
+    pub diff_added_background: Option<String>,
+    pub diff_removed_background: Option<String>,
 }
 
 // Some themes have it as editor.foreground/background some don't have the `editor.` prefix
@@ -97,6 +99,11 @@ impl<'de> Deserialize<'de> for Colors {
                 let mut background = None;
                 let mut highlight_background = None;
                 let mut line_number_foreground = None;
+                // 2 slightly similar variables for diff
+                let mut diff_added_line_background = None;
+                let mut diff_added_text_background = None;
+                let mut diff_removed_line_background = None;
+                let mut diff_removed_text_background = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -122,6 +129,18 @@ impl<'de> Deserialize<'de> for Colors {
                         "editorLineNumber.foreground" => {
                             line_number_foreground = Some(map.next_value()?);
                         }
+                        "diffEditor.insertedLineBackground" => {
+                            diff_added_line_background = Some(map.next_value()?);
+                        }
+                        "diffEditor.insertedTextBackground" => {
+                            diff_added_text_background = Some(map.next_value()?);
+                        }
+                        "diffEditor.removedLineBackground" => {
+                            diff_removed_line_background = Some(map.next_value()?);
+                        }
+                        "diffEditor.removedTextBackground" => {
+                            diff_removed_text_background = Some(map.next_value()?);
+                        }
                         _ => {
                             // Skip unknown fields
                             let _: de::IgnoredAny = map.next_value()?;
@@ -139,6 +158,10 @@ impl<'de> Deserialize<'de> for Colors {
                     background,
                     highlight_background,
                     line_number_foreground,
+                    diff_added_background: diff_added_line_background
+                        .or(diff_added_text_background),
+                    diff_removed_background: diff_removed_line_background
+                        .or(diff_removed_text_background),
                 })
             }
         }

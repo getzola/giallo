@@ -3,13 +3,98 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use crate::grammars::GrammarId;
 use crate::renderers::html::HtmlEscaped;
 use crate::scope::{EMPTY_SCOPE_LIST, ScopeInterner, ScopeListId};
 use crate::themes::compiled::ThemeType;
 use crate::themes::css::{DARK_SUFFIX, LIGHT_SUFFIX};
 use crate::themes::font_style::FontStyle;
 use crate::themes::{Color, CompiledTheme, Style, ThemeVariant};
-use crate::tokenizer::Token;
+use crate::tokenizer::{Token, Tokenizer};
+use crate::{DiffLine, Registry};
+
+/// Options for highlighting by the registry, NOT rendering.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HighlightOptions {
+    pub(crate) lang: String,
+    pub(crate) theme: ThemeVariant<String>,
+    pub(crate) merge_whitespaces: bool,
+    pub(crate) merge_same_style_tokens: bool,
+    pub(crate) fallback_to_plain: bool,
+    pub(crate) diff: bool,
+}
+
+impl HighlightOptions {
+    /// Creates a new highlight options with the given language and theme.
+    /// Language and themes are case-insensitive.
+    ///
+    /// For dual themes (light/dark), `merge_same_style_tokens` is automatically
+    /// disabled since tokens might get merged differently depending on theme.
+    /// Even if you set it back to `true`, it will be ignored when rendering.
+    pub fn new(lang: impl AsRef<str>, theme: ThemeVariant<&str>) -> Self {
+        let merge_same_style_tokens = matches!(theme, ThemeVariant::Single(_));
+        let theme = match theme {
+            ThemeVariant::Single(t) => ThemeVariant::Single(t.to_lowercase()),
+            ThemeVariant::Dual { light, dark } => ThemeVariant::Dual {
+                light: light.to_lowercase(),
+                dark: dark.to_lowercase(),
+            },
+        };
+        Self {
+            lang: lang.as_ref().to_lowercase(),
+            theme,
+            merge_same_style_tokens,
+            merge_whitespaces: true,
+            fallback_to_plain: false,
+            diff: false,
+        }
+    }
+
+    /// Whitespace tokens are merged with the next non-ws tokens.
+    pub fn merge_whitespace(mut self, value: bool) -> Self {
+        self.merge_whitespaces = value;
+        self
+    }
+
+    /// Merges tokens with the same style into a single token
+    pub fn merge_same_style_tokens(mut self, value: bool) -> Self {
+        self.merge_same_style_tokens = value;
+        self
+    }
+
+    /// Whether to fallback to the plain grammar if the requested
+    /// grammar is not found.
+    pub fn fallback_to_plain(mut self, value: bool) -> Self {
+        self.fallback_to_plain = value;
+        self
+    }
+
+    /// Whether we're highlighting a diff
+    pub fn diff(mut self, value: bool) -> Self {
+        self.diff = value;
+        self
+    }
+
+    pub(crate) fn as_merge_options(&self) -> MergingOptions {
+        MergingOptions {
+            merge_whitespaces: self.merge_whitespaces,
+            merge_same_style_tokens: self.merge_same_style_tokens,
+        }
+    }
+}
+
+/// Highlighted code with language, theme, and tokens
+#[derive(Debug, Clone)]
+pub struct HighlightedCode<'a> {
+    /// The requested language
+    pub language: &'a str,
+    /// The compiled theme(s) we got from the registry based on the requested themes
+    pub theme: ThemeVariant<&'a CompiledTheme>,
+    /// The generated tokens. Each line is a Vector
+    pub tokens: Vec<Vec<HighlightedText>>,
+    /// What each line from a diff pov
+    pub diff_lines: Vec<DiffLine>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 /// A token with associated styling information
@@ -257,45 +342,39 @@ pub(crate) struct Highlighter<'r> {
     // Separate cache per theme (max 2)
     // The index is the interned scopes id
     cache: [Vec<Option<Style>>; 2],
-    scope_interner: &'r ScopeInterner,
 }
 
 impl<'r> Highlighter<'r> {
-    /// Create a new highlighter from a compiled theme
-    pub(crate) fn new(theme: &'r CompiledTheme, scope_interner: &'r ScopeInterner) -> Self {
-        let cache = vec![None; scope_interner.num_nodes()];
-        Highlighter {
-            themes: vec![theme],
-            cache: [cache.clone(), cache],
-            scope_interner,
-        }
-    }
-
-    /// Create a new highlighter for dual themes (light and dark)
-    pub(crate) fn new_dual(
-        light_theme: &'r CompiledTheme,
-        dark_theme: &'r CompiledTheme,
-        scope_interner: &'r ScopeInterner,
-    ) -> Self {
-        let cache = vec![None; scope_interner.num_nodes()];
-        Highlighter {
-            themes: vec![light_theme, dark_theme],
-            cache: [cache.clone(), cache],
-            scope_interner,
+    pub(crate) fn new(theme: ThemeVariant<&'r CompiledTheme>) -> Self {
+        let themes = match theme {
+            ThemeVariant::Single(style) => {
+                vec![style]
+            }
+            ThemeVariant::Dual { light, dark } => {
+                vec![light, dark]
+            }
+        };
+        Self {
+            themes,
+            cache: [Vec::new(), Vec::new()],
         }
     }
 
     /// Match a scope stack against theme rules, building styles hierarchically
     /// like vscode-textmate does.
-    fn match_scopes(&mut self, scopes: ScopeListId) -> ThemeVariant<Style> {
+    fn match_scopes(
+        &mut self,
+        scope_interner: &ScopeInterner,
+        scopes: ScopeListId,
+    ) -> ThemeVariant<Style> {
         match self.themes.len() {
             1 => {
-                let style = self.match_scopes_for_theme(scopes, 0);
+                let style = self.match_scopes_for_theme(scope_interner, scopes, 0);
                 ThemeVariant::Single(style)
             }
             2 => {
-                let light_style = self.match_scopes_for_theme(scopes, 0);
-                let dark_style = self.match_scopes_for_theme(scopes, 1);
+                let light_style = self.match_scopes_for_theme(scope_interner, scopes, 0);
+                let dark_style = self.match_scopes_for_theme(scope_interner, scopes, 1);
                 ThemeVariant::Dual {
                     light: light_style,
                     dark: dark_style,
@@ -306,12 +385,18 @@ impl<'r> Highlighter<'r> {
     }
 
     /// Match scopes for a specific theme index with caching
-    fn match_scopes_for_theme(&mut self, scope_id: ScopeListId, theme_index: usize) -> Style {
-        if let Some(cached) = self.cache[theme_index][scope_id.as_index()] {
-            return cached;
+    fn match_scopes_for_theme(
+        &mut self,
+        scope_interner: &ScopeInterner,
+        scope_id: ScopeListId,
+        theme_index: usize,
+    ) -> Style {
+        if let Some(Some(cached)) = self.cache[theme_index].get(scope_id.as_index()) {
+            return *cached;
         }
 
         // cache miss, we compute the style
+        self.cache[theme_index].resize(scope_interner.num_nodes(), None);
         let theme = self.themes[theme_index];
 
         let mut uncached = Vec::with_capacity(6);
@@ -323,10 +408,10 @@ impl<'r> Highlighter<'r> {
                 break;
             }
             uncached.push(current);
-            current = self.scope_interner.parent(current);
+            current = scope_interner.parent(current);
         }
 
-        let scopes = self.scope_interner.get_scopes(scope_id);
+        let scopes = scope_interner.get_scopes(scope_id);
         let ancestor_depth = scopes.len() - uncached.len();
 
         for (idx, node) in uncached.into_iter().rev().enumerate() {
@@ -343,112 +428,158 @@ impl<'r> Highlighter<'r> {
         current_style
     }
 
-    /// Apply highlighting to tokenized lines, preserving line structure.
-    pub fn highlight_tokens(
+    /// Apply highlighting to the given line
+    pub(crate) fn highlight_line(
         &mut self,
-        content: &str,
-        tokens: Vec<Vec<Token>>,
+        line: &str,
+        line_tokens: Vec<Token>,
+        scope_interner: &ScopeInterner,
         options: MergingOptions,
-    ) -> Vec<Vec<HighlightedText>> {
-        let mut result = Vec::with_capacity(tokens.len());
-        let lines = content.split('\n').collect::<Vec<_>>();
-
-        for (line_tokens, line) in tokens.into_iter().zip(lines) {
-            if line_tokens.is_empty() {
-                result.push(Vec::new());
-                continue;
-            }
-
-            let mut line_result: Vec<(Range<usize>, ThemeVariant<Style>)> = line_tokens
-                .into_iter()
-                .map(|x| {
-                    let style = self.match_scopes(x.scopes);
-                    (x.span, style)
-                })
-                .collect();
-
-            // first merge all ws by prepending to the next non-ws token
-            if options.merge_whitespaces {
-                let num_tokens = line_result.len();
-                let mut merged: Vec<(Range<usize>, ThemeVariant<Style>)> =
-                    Vec::with_capacity(num_tokens);
-                let mut carry_on_range: Option<Range<usize>> = None;
-
-                for (idx, (span, theme_style)) in line_result.into_iter().enumerate() {
-                    let could_merge = !theme_style.has_decoration();
-                    let token_content = &line[span.clone()];
-                    let is_whitespace_with_next = could_merge
-                        && token_content.chars().all(|c| c.is_whitespace())
-                        && idx + 1 < num_tokens;
-
-                    if is_whitespace_with_next {
-                        // Extend or initialize the carried range
-                        carry_on_range = Some(match carry_on_range {
-                            Some(range) => range.start..span.end,
-                            None => span.clone(),
-                        });
-                    } else if let Some(carried_range) = &carry_on_range {
-                        // We've hit a non-whitespace token or the last token in the line
-                        if could_merge {
-                            // We can prepend all the WS to that token
-                            merged.push((carried_range.start..span.end, theme_style))
-                        } else {
-                            // We need to push 2 tokens here, one for the carried WS and one
-                            // for the current token
-                            let ws_style = if self.themes.len() == 1 {
-                                ThemeVariant::Single(self.themes[0].default_style)
-                            } else {
-                                ThemeVariant::Dual {
-                                    light: self.themes[0].default_style,
-                                    dark: self.themes[1].default_style,
-                                }
-                            };
-                            merged.push((carried_range.clone(), ws_style));
-                            merged.push((span, theme_style));
-                        }
-                        carry_on_range = None;
-                    } else {
-                        merged.push((span, theme_style));
-                    }
-                }
-
-                line_result = merged;
-            }
-
-            // then merge same style tokens after we did the WS
-            if options.merge_same_style_tokens && self.themes.len() == 1 {
-                let num_tokens = line_result.len();
-                let mut merged: Vec<(Range<usize>, ThemeVariant<Style>)> =
-                    Vec::with_capacity(num_tokens);
-
-                for (span, theme_style) in line_result {
-                    if let Some((prev_span, prev_theme_style)) = merged.last_mut() {
-                        if &theme_style == prev_theme_style {
-                            prev_span.end = span.end;
-                        } else {
-                            merged.push((span, theme_style));
-                        }
-                    } else {
-                        merged.push((span, theme_style));
-                    }
-                }
-
-                line_result = merged;
-            }
-
-            // then transform into HighlightedText
-            result.push(
-                line_result
-                    .into_iter()
-                    .map(|(span, style)| HighlightedText {
-                        style,
-                        text: line[span].to_string(),
-                    })
-                    .collect(),
-            );
+    ) -> Vec<HighlightedText> {
+        if line_tokens.is_empty() {
+            return Vec::new();
         }
 
-        result
+        let mut line_result: Vec<(Range<usize>, ThemeVariant<Style>)> = line_tokens
+            .into_iter()
+            .map(|x| {
+                let style = self.match_scopes(scope_interner, x.scopes);
+                (x.span, style)
+            })
+            .collect();
+
+        // first merge all ws by prepending to the next non-ws token
+        if options.merge_whitespaces {
+            let num_tokens = line_result.len();
+            let mut merged: Vec<(Range<usize>, ThemeVariant<Style>)> =
+                Vec::with_capacity(num_tokens);
+            let mut carry_on_range: Option<Range<usize>> = None;
+
+            for (idx, (span, theme_style)) in line_result.into_iter().enumerate() {
+                let could_merge = !theme_style.has_decoration();
+                let token_content = &line[span.clone()];
+                let is_whitespace_with_next = could_merge
+                    && token_content.chars().all(|c| c.is_whitespace())
+                    && idx + 1 < num_tokens;
+
+                if is_whitespace_with_next {
+                    // Extend or initialize the carried range
+                    carry_on_range = Some(match carry_on_range {
+                        Some(range) => range.start..span.end,
+                        None => span.clone(),
+                    });
+                } else if let Some(carried_range) = &carry_on_range {
+                    // We've hit a non-whitespace token or the last token in the line
+                    if could_merge {
+                        // We can prepend all the WS to that token
+                        merged.push((carried_range.start..span.end, theme_style))
+                    } else {
+                        // We need to push 2 tokens here, one for the carried WS and one
+                        // for the current token
+                        let ws_style = if self.themes.len() == 1 {
+                            ThemeVariant::Single(self.themes[0].default_style)
+                        } else {
+                            ThemeVariant::Dual {
+                                light: self.themes[0].default_style,
+                                dark: self.themes[1].default_style,
+                            }
+                        };
+                        merged.push((carried_range.clone(), ws_style));
+                        merged.push((span, theme_style));
+                    }
+                    carry_on_range = None;
+                } else {
+                    merged.push((span, theme_style));
+                }
+            }
+
+            line_result = merged;
+        }
+
+        // then merge same style tokens after we did the WS
+        if options.merge_same_style_tokens && self.themes.len() == 1 {
+            let num_tokens = line_result.len();
+            let mut merged: Vec<(Range<usize>, ThemeVariant<Style>)> =
+                Vec::with_capacity(num_tokens);
+
+            for (span, theme_style) in line_result {
+                if let Some((prev_span, prev_theme_style)) = merged.last_mut() {
+                    if &theme_style == prev_theme_style {
+                        prev_span.end = span.end;
+                    } else {
+                        merged.push((span, theme_style));
+                    }
+                } else {
+                    merged.push((span, theme_style));
+                }
+            }
+
+            line_result = merged;
+        }
+
+        // then transform into HighlightedText
+        line_result
+            .into_iter()
+            .map(|(span, style)| HighlightedText {
+                style,
+                text: line[span].to_string(),
+            })
+            .collect()
+    }
+}
+
+/// A line by line highlighter
+/// You need to create a new `LineHighlighter` for each new document you want to highlight,
+/// otherwise you might have to issues if you try to re-use them.
+#[derive(Debug)]
+pub struct LineHighlighter<'r> {
+    pub(crate) tokenizer: Tokenizer<'r>,
+    highlighter: Highlighter<'r>,
+    theme: ThemeVariant<&'r CompiledTheme>,
+    merging_options: MergingOptions,
+}
+
+impl<'r> LineHighlighter<'r> {
+    pub(crate) fn new(
+        registry: &'r Registry,
+        base_grammar_id: GrammarId,
+        theme: ThemeVariant<&'r CompiledTheme>,
+        merging_options: MergingOptions,
+    ) -> Self {
+        let tokenizer = Tokenizer::new(base_grammar_id, registry);
+        let highlighter = Highlighter::new(theme);
+        Self {
+            tokenizer,
+            highlighter,
+            merging_options,
+            theme,
+        }
+    }
+
+    /// Call this method to highlight a line from the same document.
+    pub fn highlight(&mut self, line: &str) -> Vec<HighlightedText> {
+        self.highlight_diff_line(line, None)
+    }
+
+    pub(crate) fn highlight_diff_line(
+        &mut self,
+        line: &str,
+        diff_line: Option<DiffLine>,
+    ) -> Vec<HighlightedText> {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let tokens = self.tokenizer.tokenize_line(line, diff_line);
+        self.highlighter.highlight_line(
+            line,
+            tokens,
+            &self.tokenizer.scope_interner,
+            self.merging_options,
+        )
+    }
+
+    /// The current theme(s) in use
+    pub fn theme(&self) -> &ThemeVariant<&'r CompiledTheme> {
+        &self.theme
     }
 }
 
@@ -513,7 +644,9 @@ mod tests {
             theme_type: ThemeType::Dark,
             default_style,
             line_number_foreground: None,
-            highlight_background_color: None,
+            highlight_background: None,
+            diff_added_background: Color::DEFAULT_DIFF_ADDED_BG,
+            diff_removed_background: Color::DEFAULT_DIFF_REMOVED_BG,
             style_map,
             rules,
             rules_by_prefix,
@@ -522,28 +655,30 @@ mod tests {
 
     #[test]
     fn test_match_scopes() {
-        let test_theme = test_theme();
+        let test_theme = ThemeVariant::Single(&test_theme());
         let mut interner = ScopeInterner::default();
         let comment = interner.extend(EMPTY_SCOPE_LIST, &[scope("comment")]);
         let keyword = interner.extend(EMPTY_SCOPE_LIST, &[scope("keyword")]);
         let unknown = interner.extend(EMPTY_SCOPE_LIST, &[scope("unknown")]);
-        let mut highlighter = Highlighter::new(&test_theme, &interner);
+        let mut highlighter = Highlighter::new(test_theme);
 
         // Test matching scopes
-        let ThemeVariant::Single(comment_style) = highlighter.match_scopes(comment) else {
+        let ThemeVariant::Single(comment_style) = highlighter.match_scopes(&interner, comment)
+        else {
             unreachable!()
         };
         assert_eq!(comment_style.foreground, color("#6A9955"));
         assert_eq!(comment_style.font_style, FontStyle::ITALIC);
 
-        let ThemeVariant::Single(keyword_style) = highlighter.match_scopes(keyword) else {
+        let ThemeVariant::Single(keyword_style) = highlighter.match_scopes(&interner, keyword)
+        else {
             unreachable!()
         };
         assert_eq!(keyword_style.foreground, color("#569CD6"));
         assert_eq!(keyword_style.font_style, FontStyle::BOLD);
 
         // Test unmatched scope returns default
-        let unknown_style = highlighter.match_scopes(unknown);
+        let unknown_style = highlighter.match_scopes(&interner, unknown);
         assert_eq!(
             unknown_style,
             ThemeVariant::Single(highlighter.themes[0].default_style)
@@ -552,7 +687,7 @@ mod tests {
 
     #[test]
     fn test_highlight_tokens() {
-        let test_theme = test_theme();
+        let test_theme = ThemeVariant::Single(&test_theme());
         let mut interner = ScopeInterner::default();
         let tokens = vec![
             vec![
@@ -561,10 +696,16 @@ mod tests {
             ],
             vec![token(&mut interner, 0, 2, "comment")],
         ];
-        let mut highlighter = Highlighter::new(&test_theme, &interner);
+        let mut highlighter = Highlighter::new(test_theme);
         let content = "if hello\n//";
 
-        let highlighted = highlighter.highlight_tokens(content, tokens, MergingOptions::default());
+        let highlighted: Vec<_> = content
+            .split('\n')
+            .zip(tokens)
+            .map(|(line, tokens)| {
+                highlighter.highlight_line(line, tokens, &interner, MergingOptions::default())
+            })
+            .collect();
 
         assert_eq!(highlighted.len(), 2);
         assert_eq!(highlighted[0].len(), 2);
@@ -623,6 +764,8 @@ mod tests {
                 background: "#1E1E1E".to_string(),
                 highlight_background: None,
                 line_number_foreground: None,
+                diff_added_background: None,
+                diff_removed_background: None,
             },
             token_colors: vec![
                 // Parent: constant - has both foreground and fontStyle
@@ -671,24 +814,24 @@ mod tests {
                 scope("constant.numeric.hex"),
             ],
         );
-        let mut highlighter = Highlighter::new(&inheritance_theme, &interner);
+        let mut highlighter = Highlighter::new(ThemeVariant::Single(&inheritance_theme));
 
         // Test: constant should get its own values
-        let ThemeVariant::Single(style) = highlighter.match_scopes(constant) else {
+        let ThemeVariant::Single(style) = highlighter.match_scopes(&interner, constant) else {
             unreachable!()
         };
         assert_eq!(style.foreground, color("#300000"));
         assert_eq!(style.font_style, FontStyle::ITALIC);
 
         // Test: constant.numeric should inherit fontStyle from constant but override foreground
-        let ThemeVariant::Single(style) = highlighter.match_scopes(numeric) else {
+        let ThemeVariant::Single(style) = highlighter.match_scopes(&interner, numeric) else {
             unreachable!()
         };
         assert_eq!(style.foreground, color("#400000")); // Overridden
         assert_eq!(style.font_style, FontStyle::ITALIC);
 
         // Test: constant.numeric.hex should inherit foreground from constant.numeric but override fontStyle
-        let ThemeVariant::Single(style) = highlighter.match_scopes(hex) else {
+        let ThemeVariant::Single(style) = highlighter.match_scopes(&interner, hex) else {
             unreachable!()
         };
         assert_eq!(style.foreground, color("#400000")); // Should inherit from constant.numeric
@@ -745,10 +888,10 @@ mod tests {
             ],
         );
 
-        let mut highlighter = Highlighter::new(&compiled_theme, &interner);
-        let style1 = highlighter.match_scopes(token1_scopes);
-        let style2 = highlighter.match_scopes(token2_scopes);
-        let style3 = highlighter.match_scopes(token3_scopes);
+        let mut highlighter = Highlighter::new(ThemeVariant::Single(&compiled_theme));
+        let style1 = highlighter.match_scopes(&interner, token1_scopes);
+        let style2 = highlighter.match_scopes(&interner, token2_scopes);
+        let style3 = highlighter.match_scopes(&interner, token3_scopes);
 
         // Verify that styles are not default (theme inheritance is working)
         assert_ne!(style1, ThemeVariant::Single(compiled_theme.default_style));

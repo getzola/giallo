@@ -28,15 +28,19 @@ mod registry;
 mod scope;
 mod themes;
 
+mod diff;
+#[cfg(feature = "dump")]
+mod dump;
 mod highlight;
 mod markdown_fence;
 mod renderers;
 mod tokenizer;
 
+pub use diff::DiffLine;
 pub use error::Error;
-pub use highlight::HighlightedText;
+pub use highlight::{HighlightOptions, HighlightedCode, HighlightedText, LineHighlighter};
 pub use markdown_fence::{ParsedFence, parse_markdown_fence};
-pub use registry::{HighlightOptions, HighlightedCode, PLAIN_GRAMMAR_NAME, Registry};
+pub use registry::{PLAIN_GRAMMAR_NAME, Registry};
 pub use renderers::{
     RenderOptions, html::DataAttrPosition, html::ExtraHtmlContent, html::HtmlRenderer,
     terminal::TerminalRenderer,

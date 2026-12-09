@@ -3,9 +3,11 @@ use std::ops::RangeInclusive;
 pub mod html;
 pub mod terminal;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 /// All options you can select across renderers
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderOptions {
+    /// A name/title for the codeblock
+    pub name: Option<String>,
     /// Whether to show the line numbers in a gutter. Defaults to false.
     pub show_line_numbers: bool,
     /// At which number do the line numbering start. Defaults to 1.
@@ -20,6 +22,7 @@ pub struct RenderOptions {
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
+            name: None,
             show_line_numbers: false,
             line_number_start: 1,
             highlight_lines: Vec::new(),

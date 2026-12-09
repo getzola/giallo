@@ -35,7 +35,7 @@ pub(crate) fn generate_css(theme: &CompiledTheme, prefix: &str) -> String {
     writeln!(css, "}}").unwrap();
     writeln!(css).unwrap();
 
-    if let Some(ref highlight_bg) = theme.highlight_background_color {
+    if let Some(ref highlight_bg) = theme.highlight_background {
         writeln!(css, ".{prefix}hl {{").unwrap();
         writeln!(css, "  {}", highlight_bg.as_css_bg_color_property()).unwrap();
         writeln!(css, "}}").unwrap();
@@ -64,6 +64,19 @@ pub(crate) fn generate_css(theme: &CompiledTheme, prefix: &str) -> String {
             css,
             ".{prefix}bg{id} {{ {} }}",
             color.as_css_bg_color_property()
+        )
+        .unwrap();
+    }
+
+    // Prefixed like `hl`, so the light and dark stylesheets of a dual theme don't clash
+    for (name, bg) in [
+        ("diff-add", theme.diff_added_background),
+        ("diff-remove", theme.diff_removed_background),
+    ] {
+        writeln!(
+            css,
+            ".{prefix}{name} {{\n  {}\n}}\n",
+            bg.as_css_bg_color_property()
         )
         .unwrap();
     }

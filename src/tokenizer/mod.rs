@@ -1,6 +1,7 @@
 //! This file replicates the logic of <https://github.com/microsoft/vscode-textmate>
 
 use crate::Registry;
+use crate::diff::DiffLine;
 use crate::grammars::anchors::AnchorActive;
 use crate::grammars::{
     END_RULE_ID, GlobalRuleRef, GrammarId, InjectionPrecedence, PatternId, Rule, RuleMatch,
@@ -78,34 +79,39 @@ impl TokenAccumulator {
 #[derive(Debug)]
 pub struct Tokenizer<'g> {
     /// The index in the grammars vec below we will use to start the process
-    base_grammar_id: GrammarId,
+    pub(crate) base_grammar_id: GrammarId,
     /// All the grammars in the registry
     registry: &'g Registry,
     /// Used only for end/while patterns
     /// Some end patterns will change depending on backrefs so we might have multiple
     /// versions of the same regex in there
     /// Some regex content use backref so they are essentially dynamic patterns
-    scope_interner: ScopeInterner,
+    pub(crate) scope_interner: ScopeInterner,
     last_match_cache: LastMatchCache,
     injection_matchers: HashMap<ScopeListId, Vec<(InjectionPrecedence, Arc<RuleMatcher>)>>,
     current_line_byte_set: ByteSet,
+    root_scopes: ScopeListId,
+    stack: StateStack,
+    is_first_line: bool,
 }
 
 impl<'g> Tokenizer<'g> {
     pub fn new(base_grammar_id: GrammarId, registry: &'g Registry) -> Self {
+        let mut scope_interner = ScopeInterner::default();
+        let root_scopes =
+            scope_interner.push(EMPTY_SCOPE_LIST, registry.grammar(base_grammar_id).scope);
+
         Self {
             base_grammar_id,
             registry,
-            scope_interner: ScopeInterner::default(),
+            scope_interner,
             last_match_cache: LastMatchCache::default(),
             injection_matchers: HashMap::new(),
             current_line_byte_set: ByteSet::default(),
+            root_scopes,
+            stack: StateStack::new(base_grammar_id, root_scopes),
+            is_first_line: true,
         }
-    }
-
-    /// We need to extract the interner for the highlighter
-    pub(crate) fn into_scope_interner(self) -> ScopeInterner {
-        self.scope_interner
     }
 
     /// Matches injection patterns at the current position
@@ -195,7 +201,7 @@ impl<'g> Tokenizer<'g> {
         let end_match = self.match_end_pattern(stack, line, pos, anchor_context);
         let rule_ref = stack.top().rule_ref;
         let apply_end_pattern_last =
-            self.registry.grammars[rule_ref.grammar].rules[rule_ref.rule].apply_end_pattern_last();
+            self.registry.grammar(rule_ref.grammar).rules[rule_ref.rule].apply_end_pattern_last();
         let end_start = end_match.as_ref().map(|m| {
             // Regular rules should win if apply_end_pattern_last is true so we add 1 to not
             // avoid a match at the same idx
@@ -284,7 +290,9 @@ impl<'g> Tokenizer<'g> {
 
         let mut while_frame_indices = Vec::new();
         for (i, frame) in stack.frames.iter().enumerate().take(stack.frames.len()) {
-            if let Some(Rule::BeginWhile(_)) = self.registry.grammars[frame.rule_ref.grammar]
+            if let Some(Rule::BeginWhile(_)) = self
+                .registry
+                .grammar(frame.rule_ref.grammar)
                 .rules
                 .get(frame.rule_ref.rule.as_index())
             {
@@ -301,7 +309,7 @@ impl<'g> Tokenizer<'g> {
         for &frame_idx in while_frame_indices.iter() {
             let frame = &stack.frames[frame_idx];
             let Rule::BeginWhile(b) =
-                &self.registry.grammars[frame.rule_ref.grammar].rules[frame.rule_ref.rule]
+                &self.registry.grammar(frame.rule_ref.grammar).rules[frame.rule_ref.rule]
             else {
                 unreachable!()
             };
@@ -326,8 +334,9 @@ impl<'g> Tokenizer<'g> {
 
                 acc.produce(absolute_start, frame.content_scopes);
                 // Handle while captures if they exist
-                if let Some(Rule::BeginWhile(begin_while_rule)) = self.registry.grammars
-                    [frame.rule_ref.grammar]
+                if let Some(Rule::BeginWhile(begin_while_rule)) = self
+                    .registry
+                    .grammar(frame.rule_ref.grammar)
                     .rules
                     .get(frame.rule_ref.rule.as_index())
                     && !begin_while_rule.while_captures.is_empty()
@@ -394,7 +403,7 @@ impl<'g> Tokenizer<'g> {
         if let Some(pattern) = resolved_pattern {
             self.registry.regex_cache.get_regex(pattern)
         } else {
-            self.registry.grammars[grammar_id].patterns[regex_id].regex(&self.registry.regex_cache)
+            self.registry.grammar(grammar_id).patterns[regex_id].regex(&self.registry.regex_cache)
         }
     }
 
@@ -406,7 +415,7 @@ impl<'g> Tokenizer<'g> {
         active_anchor: AnchorActive,
     ) -> Option<RuleMatch> {
         let rule_ref = stack.top().rule_ref;
-        let rule = &self.registry.grammars[rule_ref.grammar].rules[rule_ref.rule];
+        let rule = &self.registry.grammar(rule_ref.grammar).rules[rule_ref.rule];
 
         let compiled_re = match rule {
             Rule::BeginEnd(b) => match &stack.top().end_regex {
@@ -486,7 +495,7 @@ impl<'g> Tokenizer<'g> {
             }
 
             //  Check if it has captures. If it does we need to call tokenize_string
-            let rule = &self.registry.grammars[rule_ref.grammar].rules[rule_ref.rule];
+            let rule = &self.registry.grammar(rule_ref.grammar).rules[rule_ref.rule];
 
             if rule.has_patterns() {
                 let mut retokenization_stack = stack.clone();
@@ -507,7 +516,7 @@ impl<'g> Tokenizer<'g> {
                 let substring = &line[0..cap_end];
                 let last_match_cache = std::mem::take(&mut self.last_match_cache);
                 let line_byte_set = self.current_line_byte_set;
-                let (retokenized_acc, _) = self.tokenize_line(
+                let (retokenized_acc, _) = self.tokenize_line_with_stack(
                     retokenization_stack,
                     substring,
                     cap_start,
@@ -543,7 +552,7 @@ impl<'g> Tokenizer<'g> {
         }
     }
 
-    fn tokenize_line(
+    fn tokenize_line_with_stack(
         &mut self,
         stack: StateStack,
         line: &str,
@@ -582,8 +591,9 @@ impl<'g> Tokenizer<'g> {
 
                 // We matched the `end` for this rule, can only happen for BeginEnd rules
                 if m.rule_ref.rule == END_RULE_ID
-                    && let Rule::BeginEnd(b) = &self.registry.grammars[stack.top().rule_ref.grammar]
-                        .rules[stack.top().rule_ref.rule]
+                    && let Rule::BeginEnd(b) =
+                        &self.registry.grammar(stack.top().rule_ref.grammar).rules
+                            [stack.top().rule_ref.rule]
                 {
                     accumulator.produce(m.start, stack.top().content_scopes);
                     let popped_enter_position = stack.top().enter_position; // Save for infinite loop protection
@@ -613,7 +623,7 @@ impl<'g> Tokenizer<'g> {
                         break;
                     }
                 } else {
-                    let rule = &self.registry.grammars[m.rule_ref.grammar].rules[m.rule_ref.rule];
+                    let rule = &self.registry.grammar(m.rule_ref.grammar).rules[m.rule_ref.rule];
                     accumulator.produce(m.start, stack.top().content_scopes);
                     let mut new_scopes = stack.top().content_scopes;
                     new_scopes = self
@@ -633,7 +643,7 @@ impl<'g> Tokenizer<'g> {
                         |re_id: PatternId,
                          end_has_backrefs: bool,
                          begin_captures: &[Option<GlobalRuleRef>]| {
-                            let re = &self.registry.grammars[m.rule_ref.grammar].patterns[re_id];
+                            let re = &self.registry.grammar(m.rule_ref.grammar).patterns[re_id];
 
                             self.resolve_captures(
                                 &stack,
@@ -713,33 +723,29 @@ impl<'g> Tokenizer<'g> {
         (accumulator, stack)
     }
 
-    pub(crate) fn tokenize_string(&mut self, text: &str) -> Vec<Vec<Token>> {
-        if text.is_empty() {
-            return vec![];
+    pub(crate) fn tokenize_line(&mut self, line: &str, diff_line: Option<DiffLine>) -> Vec<Token> {
+        if let Some(d) = diff_line
+            && d.skip_highlighting()
+        {
+            // Since it might be a new diff in the same file, we reset the stack
+            if d.starts_new_snippet() {
+                self.stack = StateStack::new(self.base_grammar_id, self.root_scopes);
+            }
+            return vec![Token {
+                span: 0..line.len(),
+                scopes: self.root_scopes,
+            }];
         }
 
-        let mut stack = StateStack::new(
-            self.base_grammar_id,
-            self.scope_interner.push(
-                EMPTY_SCOPE_LIST,
-                self.registry.grammars[self.base_grammar_id].scope,
-            ),
-        );
-        let mut lines_tokens = Vec::new();
-        let mut is_first_line = true;
-
-        // Split by lines and tokenize each line
-        for line in text.split('\n') {
-            // Always add a new line, some regex expect it
-            let line = format!("{line}\n");
-            let (mut acc, mut new_state) = self.tokenize_line(stack, &line, 0, is_first_line, true);
-            acc.finalize(line.len());
-            lines_tokens.push(acc.tokens);
-            new_state.reset();
-            stack = new_state;
-            is_first_line = false;
-        }
-
-        lines_tokens
+        // Always add a new line, some regex expect it
+        let line = format!("{line}\n");
+        let stack = std::mem::take(&mut self.stack);
+        let (mut acc, mut stack) =
+            self.tokenize_line_with_stack(stack, &line, 0, self.is_first_line, true);
+        acc.finalize(line.len());
+        stack.reset();
+        self.stack = stack;
+        self.is_first_line = false;
+        acc.tokens
     }
 }

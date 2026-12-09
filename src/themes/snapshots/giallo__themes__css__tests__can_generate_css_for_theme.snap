@@ -52,6 +52,14 @@ expression: "generate_css(&theme, \"g-\")"
 .g-bg3 { background-color: #86181D; }
 .g-bg4 { background-color: #C24E00; }
 .g-bg5 { background-color: #F97583; }
+.g-diff-add {
+  background-color: #4D937550;
+}
+
+.g-diff-remove {
+  background-color: #AB595950;
+}
+
 .g-b { font-weight: bold; }
 .g-i { font-style: italic; }
 .g-u { text-decoration: underline; }
