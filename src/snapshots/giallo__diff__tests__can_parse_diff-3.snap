@@ -4,7 +4,10 @@ expression: out
 ---
 [
     (
-        HunkHeader,
+        HunkHeader {
+            old_start: 1,
+            new_start: 1,
+        },
         "@@ -1,2 +1,2 @@",
         "@@ -1,2 +1,2 @@",
     ),

@@ -24,7 +24,10 @@ expression: out
         "+++ b/src/lib.rs",
     ),
     (
-        HunkHeader,
+        HunkHeader {
+            old_start: 28,
+            new_start: 28,
+        },
         "@@ -28,6 +28,7 @@ mod registry;",
         "@@ -28,6 +28,7 @@ mod registry;",
     ),
@@ -84,7 +87,10 @@ expression: out
         "+++ b/src/registry.rs",
     ),
     (
-        HunkHeader,
+        HunkHeader {
+            old_start: 400,
+            new_start: 400,
+        },
         "@@ -400,6 +400,7 @@ impl Registry {",
         "@@ -400,6 +400,7 @@ impl Registry {",
     ),

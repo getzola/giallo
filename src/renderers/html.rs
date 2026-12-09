@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::diff::DiffLine;
+use crate::diff::{DiffLine, get_diff_line_numbers};
 use crate::highlight::HighlightedCode;
-use crate::renderers::RenderOptions;
+use crate::renderers::{DiffLineNumbers, RenderOptions};
 use crate::themes::css::{DARK_SUFFIX, LIGHT_SUFFIX};
 use crate::themes::{Color, ThemeVariant};
 use serde::{Deserialize, Serialize};
@@ -184,7 +184,31 @@ impl HtmlRenderer {
             None
         };
 
-        let line_numbers_size = options.line_number_width(highlighted.tokens.len());
+        let diff_line_numbers =
+            get_diff_line_numbers(&highlighted.diff_lines, options.line_number_start);
+
+        let mut biggest_diff_num = 0;
+        for (a, b) in &diff_line_numbers {
+            if let Some(a1) = a
+                && *a1 > biggest_diff_num
+            {
+                biggest_diff_num = *a1;
+            }
+            if let Some(b1) = b
+                && *b1 > biggest_diff_num
+            {
+                biggest_diff_num = *b1;
+            }
+        }
+
+        let line_numbers_size = options.line_number_width(
+            highlighted.tokens.len(),
+            if diff_line_numbers.is_empty() {
+                None
+            } else {
+                Some(biggest_diff_num)
+            },
+        );
         let mut lines = Vec::with_capacity(highlighted.tokens.len() + 4);
         let mut tokens = highlighted.tokens.iter().enumerate().peekable();
 
@@ -217,17 +241,24 @@ impl HtmlRenderer {
             let line_content = line_content.join("");
 
             // Line number (uses original source line number, padded with spaces)
-            let display_line_num = options.line_number_start + (idx as isize);
             let line_number_html = if options.show_line_numbers {
-                let line_num_s = display_line_num.to_string();
-                let padded =
-                    std::iter::repeat_n(' ', line_numbers_size - line_num_s.chars().count())
-                        .chain(line_num_s.chars())
-                        .collect::<String>();
-                format!(
-                    r#"<span aria-hidden="true" class="giallo-ln"{}>{padded}</span>"#,
-                    line_number_style.as_deref().unwrap_or_default()
-                )
+                let style = line_number_style.as_deref().unwrap_or_default();
+                let lineno_span = |class: &str, num: Option<usize>| {
+                    let s = num.map(|n| n.to_string()).unwrap_or_default();
+                    format!(
+                        r#"<span aria-hidden="true" class="{class}"{style}>{s:>line_numbers_size$}</span>"#
+                    )
+                };
+
+                match (diff_line_numbers.get(idx), &options.diff_line_numbers) {
+                    (Some((old, new)), DiffLineNumbers::Both) => format!(
+                        "{}{}",
+                        lineno_span("giallo-ln giallo-ln-old", *old),
+                        lineno_span("giallo-ln giallo-ln-new", *new)
+                    ),
+                    (Some((_, new)), DiffLineNumbers::NewOnly) => lineno_span("giallo-ln", *new),
+                    (None, _) => lineno_span("giallo-ln", Some(options.line_number_start + idx)),
+                }
             } else {
                 String::new()
             };
@@ -392,6 +423,7 @@ impl fmt::Display for HtmlEscaped<'_> {
 mod tests {
     use super::*;
     use crate::highlight::HighlightOptions;
+    use crate::renderers::DiffLineNumbers;
     use crate::test_utils::get_registry;
 
     #[test]
@@ -428,6 +460,46 @@ mod tests {
     }
 
     #[test]
+    fn test_diff_line_numbers() {
+        let registry = get_registry();
+        let options =
+            HighlightOptions::new("rust", ThemeVariant::Single("vitesse-black")).diff(true);
+        // (snapshot name, code, line number start, mode)
+        let cases = [
+            (
+                "diff_linenos_hunk",
+                "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -98,4 +98,4 @@ fn main() {\n fn main() {\n-    let x = 1;\n+    let x = 2;\n }",
+                1,
+                DiffLineNumbers::NewOnly,
+            ),
+            (
+                "diff_linenos_no_hunk",
+                "fn main() {\n-    let x = 1;\n+    let x = 2;\n}",
+                100,
+                DiffLineNumbers::NewOnly,
+            ),
+            (
+                "diff_linenos_both",
+                "@@ -8,3 +98,3 @@ fn main() {\n fn main() {\n-    let x = 1;\n+    let x = 2;\n }",
+                1,
+                DiffLineNumbers::Both,
+            ),
+        ];
+
+        for (name, code, line_number_start, diff_line_numbers) in cases {
+            let highlighted = registry.highlight(code, &options).unwrap();
+            let render_options = RenderOptions {
+                show_line_numbers: true,
+                line_number_start,
+                diff_line_numbers,
+                ..Default::default()
+            };
+            let html = HtmlRenderer::default().render(&highlighted, &render_options);
+            insta::assert_snapshot!(name, html);
+        }
+    }
+
+    #[test]
     #[allow(clippy::single_range_in_vec_init)]
     fn test_highlight_and_hide_lines() {
         let registry = get_registry();
@@ -438,6 +510,7 @@ mod tests {
         let render_options = RenderOptions {
             name: Some("Hello world".to_string()),
             show_line_numbers: true,
+            diff_line_numbers: DiffLineNumbers::default(),
             line_number_start: 10,
             highlight_lines: vec![3..=3, 5..=5],
             hide_lines: vec![4..=4],

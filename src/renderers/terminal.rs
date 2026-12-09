@@ -12,7 +12,7 @@ impl TerminalRenderer {
     /// Render to the terminal with ANSI escape codes
     pub fn render(&self, highlighted: &HighlightedCode, options: &RenderOptions) -> String {
         let mut output = String::new();
-        let line_numbers_size = options.line_number_width(highlighted.tokens.len());
+        let line_numbers_size = options.line_number_width(highlighted.tokens.len(), None);
 
         // Color of line numbers
         let (line_number_foreground, highlight_background_color) = match highlighted.theme {
@@ -56,7 +56,7 @@ impl TerminalRenderer {
                 .any(|r| r.contains(&line_num));
 
             if options.show_line_numbers {
-                let line_num = options.line_number_start + (idx as isize);
+                let line_num = options.line_number_start + idx;
                 let line_num_s = line_num.to_string();
                 let s = std::iter::repeat_n(' ', line_numbers_size - line_num_s.chars().count())
                     .chain(line_num_s.chars())
@@ -71,6 +71,10 @@ impl TerminalRenderer {
                     // reset
                     output.push_str("\x1b[0m");
                 }
+            }
+
+            if let Some(marker) = highlighted.diff_lines.get(idx).and_then(|d| d.marker()) {
+                output.push_str(marker);
             }
 
             // Highlight individual tokens
@@ -93,6 +97,7 @@ mod tests {
     use super::*;
     use crate::ThemeVariant;
     use crate::highlight::HighlightOptions;
+    use crate::renderers::DiffLineNumbers;
     use crate::test_utils::get_registry;
 
     #[test]
@@ -106,12 +111,26 @@ mod tests {
         let render_options = RenderOptions {
             name: None,
             show_line_numbers: true,
+            diff_line_numbers: DiffLineNumbers::default(),
             line_number_start: 10,
             highlight_lines: vec![2..=2, 4..=4],
             hide_lines: vec![3..=3],
         };
 
         let ansi = TerminalRenderer::default().render(&highlighted, &render_options);
+
+        insta::assert_snapshot!(ansi);
+    }
+
+    #[test]
+    fn test_diff() {
+        let registry = get_registry();
+        let code = "@@ -1,3 +1,3 @@\n fn main() {\n-    let x = 1;\n+    let x = 2;\n }\n";
+        let options =
+            HighlightOptions::new("rust", ThemeVariant::Single("vitesse-black")).diff(true);
+        let highlighted = registry.highlight(code, &options).unwrap();
+
+        let ansi = TerminalRenderer::default().render(&highlighted, &RenderOptions::default());
 
         insta::assert_snapshot!(ansi);
     }

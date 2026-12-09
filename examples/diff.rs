@@ -1,14 +1,9 @@
-use giallo::{HighlightOptions, HtmlRenderer, Registry, ThemeVariant, parse_markdown_fence};
+use giallo::{
+    DiffLineNumbers, HighlightOptions, HtmlRenderer, Registry, ThemeVariant, parse_markdown_fence,
+};
 use std::fs;
 
-/// Each block is what follows the backticks in a Markdown code block and its content.
-/// The language comes first, then the `diff` flag.
-/// Those are the same diffs as the ones used in the tests in `src/diff.rs`.
-const BLOCKS: [(&str, &str, &str); 3] = [
-    (
-        "Pasted from git diff",
-        "rust,diff",
-        r#"diff --git a/src/lib.rs b/src/lib.rs
+const GIT_DIFF: &str = r#"diff --git a/src/lib.rs b/src/lib.rs
 index d76b5b2..e5c5a9d 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
@@ -31,7 +26,25 @@ index 519ec4f..7098cc0 100644
 +        // TODO: remove diffs
          let (tokens, scope_interner) = self.tokenize(grammar_id, &normalized_content);
 
-         let merging_options = MergingOptions {"#,
+         let merging_options = MergingOptions {"#;
+
+/// Each block is what follows the backticks in a Markdown code block and its content.
+/// The language comes first, then the `diff` flag.
+/// Those are the same diffs as the ones used in the tests in `src/diff.rs`.
+/// The last item is how line numbers are shown in a diff: it cannot be set from the fence so we
+/// set it on the render options ourselves.
+const BLOCKS: [(&str, &str, &str, DiffLineNumbers); 4] = [
+    (
+        "Pasted from git diff",
+        "rust,diff,linenos",
+        GIT_DIFF,
+        DiffLineNumbers::NewOnly,
+    ),
+    (
+        "Pasted from git diff, with the old and new line numbers",
+        "rust,diff,linenos",
+        GIT_DIFF,
+        DiffLineNumbers::Both,
     ),
     (
         "Written by hand",
@@ -41,6 +54,7 @@ index 519ec4f..7098cc0 100644
 +    let x = 2;
     println!("{x}");
 }"#,
+        DiffLineNumbers::NewOnly,
     ),
     (
         "No newline at the end of the file",
@@ -50,6 +64,7 @@ index 519ec4f..7098cc0 100644
 -}
 \ No newline at end of file
 +}"#,
+        DiffLineNumbers::NewOnly,
     ),
 ];
 
@@ -77,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut blocks_html = String::new();
-    for (title, fence, code) in BLOCKS {
+    for (title, fence, code, diff_line_numbers) in BLOCKS {
         // The fence parser tells us whether the block is a diff. We pass that on to the
         // highlighter since it changes what gets highlighted: the `+`/`-` are hidden from
         // the grammar so the code is highlighted as if they were not there.
@@ -91,7 +106,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .diff(parsed.diff);
         let highlighted = registry.highlight(code, &options)?;
-        let html_code = renderer.render(&highlighted, &parsed.options);
+        let render_options = giallo::RenderOptions {
+            diff_line_numbers,
+            ..parsed.options
+        };
+        let html_code = renderer.render(&highlighted, &render_options);
 
         blocks_html.push_str(&format!(
             "    <h2>{title}</h2>\n    <p><code>```{fence}</code></p>\n    {html_code}\n\n"
