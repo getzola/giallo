@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write};
 
 use crate::diff::{DiffLine, get_diff_line_numbers};
 use crate::highlight::HighlightedCode;
@@ -209,7 +209,79 @@ impl HtmlRenderer {
                 Some(biggest_diff_num)
             },
         );
-        let mut lines = Vec::with_capacity(highlighted.tokens.len() + 4);
+        let mut data_attrs = format!(r#"data-lang="{lang}""#);
+        // Push name as data attribute for backwards compat
+        if let Some(name) = options.name.as_ref() {
+            data_attrs.push_str(&format!(r#" data-name="{}""#, HtmlEscaped(name)));
+        }
+        // Build data attributes from other_metadata
+        for (key, value) in &self.other_metadata {
+            // lowercase and replace non-alphanumeric chars with hyphens
+            let slugified_key: String = key
+                .to_lowercase()
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || c == '-' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            data_attrs.push_str(&format!(
+                r#" data-{slugified_key}="{}""#,
+                HtmlEscaped(value)
+            ));
+        }
+        let pre_data_attrs = match self.data_attr_position {
+            DataAttrPosition::Pre | DataAttrPosition::Both => &data_attrs,
+            _ => "",
+        };
+        let code_data_attrs = match self.data_attr_position {
+            DataAttrPosition::Code | DataAttrPosition::Both => &data_attrs,
+            _ => "",
+        };
+
+        // Additional HTML to inject into `<pre>` block
+        let before_code_html = self
+            .extra_html_content
+            .before
+            .as_deref()
+            .unwrap_or_default();
+        let after_code_html = self.extra_html_content.after.as_deref().unwrap_or_default();
+
+        let pre_attrs = match (&code_class, &highlighted.theme) {
+            // CSS class mode: output class instead of inline styles on <pre>
+            (Some(code_class), _) => format!(r#"class="giallo {code_class}""#),
+            // Inline style mode
+            (None, ThemeVariant::Single(theme)) => {
+                let fg = theme.default_style.foreground.as_css_color_property();
+                let bg = theme.default_style.background.as_css_bg_color_property();
+                format!(r#"class="giallo" style="{fg} {bg}""#)
+            }
+            (None, ThemeVariant::Dual { light, dark }) => {
+                let fg = Color::as_css_light_dark_color_property(
+                    &light.default_style.foreground,
+                    &dark.default_style.foreground,
+                );
+                let bg = Color::as_css_light_dark_bg_color_property(
+                    &light.default_style.background,
+                    &dark.default_style.background,
+                );
+                let color_scheme = if self.add_color_scheme {
+                    "color-scheme: light dark; "
+                } else {
+                    ""
+                };
+                format!(r#"class="giallo" style="{color_scheme}{fg} {bg}""#)
+            }
+        };
+        let mut html = format!(
+            r#"<pre {pre_attrs} {pre_data_attrs}>{before_code_html}<code {code_data_attrs}>"#
+        );
+        let header_len = html.len();
+        // cache for the opening <span> tags
+        let mut open_tags = rustc_hash::FxHashMap::default();
         let mut tokens = highlighted.tokens.iter().enumerate().peekable();
 
         while let Some((idx, line_tokens)) = tokens.next() {
@@ -232,13 +304,6 @@ impl HtmlRenderer {
             if options.hide_lines.iter().any(|r| r.contains(&line_num)) {
                 continue;
             }
-
-            // Render tokens
-            let mut line_content = Vec::with_capacity(line_tokens.len());
-            for tok in line_tokens {
-                line_content.push(tok.as_html(&highlighted.theme, css_prefix));
-            }
-            let line_content = line_content.join("");
 
             // Line number (uses original source line number, padded with spaces)
             let line_number_html = if options.show_line_numbers {
@@ -297,90 +362,28 @@ impl HtmlRenderer {
                     style = attr;
                 }
             }
-            let line_html = format!(
-                r#"<span class="{class}"{style}>{line_number_html}{diff_marker}{line_content}</span>"#
-            );
-
-            lines.push(line_html);
-        }
-        let lines = lines.join("\n");
-
-        let mut data_attrs = format!(r#"data-lang="{lang}""#);
-        // Push name as data attribute for backwards compat
-        if let Some(name) = options.name.as_ref() {
-            data_attrs.push_str(&format!(r#" data-name="{}""#, HtmlEscaped(name)));
-        }
-        // Build data attributes from other_metadata
-        for (key, value) in &self.other_metadata {
-            // lowercase and replace non-alphanumeric chars with hyphens
-            let slugified_key: String = key
-                .to_lowercase()
-                .chars()
-                .map(|c| {
-                    if c.is_alphanumeric() || c == '-' {
-                        c
-                    } else {
-                        '-'
-                    }
-                })
-                .collect();
-            data_attrs.push_str(&format!(
-                r#" data-{slugified_key}="{}""#,
-                HtmlEscaped(value)
-            ));
-        }
-        let pre_data_attrs = match self.data_attr_position {
-            DataAttrPosition::Pre | DataAttrPosition::Both => &data_attrs,
-            _ => "",
-        };
-        let code_data_attrs = match self.data_attr_position {
-            DataAttrPosition::Code | DataAttrPosition::Both => &data_attrs,
-            _ => "",
-        };
-
-        // Additional HTML to inject into `<pre>` block
-        let before_code_html = self
-            .extra_html_content
-            .before
-            .as_deref()
-            .unwrap_or_default();
-        let after_code_html = self.extra_html_content.after.as_deref().unwrap_or_default();
-
-        // CSS class mode: output class instead of inline styles on <pre>
-        if let Some(code_class) = &code_class {
-            return format!(
-                r#"<pre class="giallo {code_class}" {pre_data_attrs}>{before_code_html}<code {code_data_attrs}>{lines}</code>{after_code_html}</pre>"#
-            );
-        }
-
-        // Inline style mode
-        match &highlighted.theme {
-            ThemeVariant::Single(theme) => {
-                let fg = theme.default_style.foreground.as_css_color_property();
-                let bg = theme.default_style.background.as_css_bg_color_property();
-                format!(
-                    r#"<pre class="giallo" style="{fg} {bg}" {pre_data_attrs}>{before_code_html}<code {code_data_attrs}>{lines}</code>{after_code_html}</pre>"#
-                )
+            if html.len() > header_len {
+                html.push('\n');
             }
-            ThemeVariant::Dual { light, dark } => {
-                let fg = Color::as_css_light_dark_color_property(
-                    &light.default_style.foreground,
-                    &dark.default_style.foreground,
-                );
-                let bg = Color::as_css_light_dark_bg_color_property(
-                    &light.default_style.background,
-                    &dark.default_style.background,
-                );
-                let color_scheme = if self.add_color_scheme {
-                    "color-scheme: light dark; "
-                } else {
-                    ""
-                };
-                format!(
-                    r#"<pre class="giallo" style="{color_scheme}{fg} {bg}" {pre_data_attrs}>{before_code_html}<code {code_data_attrs}>{lines}</code>{after_code_html}</pre>"#
-                )
+            write!(
+                html,
+                r#"<span class="{class}"{style}>{line_number_html}{diff_marker}"#
+            )
+            .unwrap();
+            for tok in line_tokens {
+                let open_tag = open_tags
+                    .entry(tok.style)
+                    .or_insert_with(|| tok.open_tag(&highlighted.theme, css_prefix));
+                html.push_str(open_tag);
+                HtmlEscaped(&tok.text).write_to(&mut html).unwrap();
+                html.push_str("</span>");
             }
+            html.push_str("</span>");
         }
+        html.push_str("</code>");
+        html.push_str(after_code_html);
+        html.push_str("</pre>");
+        html
     }
 }
 
@@ -388,6 +391,12 @@ impl HtmlRenderer {
 pub(crate) struct HtmlEscaped<'a>(pub &'a str);
 impl fmt::Display for HtmlEscaped<'_> {
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_to(fmt)
+    }
+}
+
+impl HtmlEscaped<'_> {
+    fn write_to(&self, fmt: &mut impl Write) -> fmt::Result {
         // Because the internet is always right, turns out there's not that many
         // characters to escape: http://stackoverflow.com/questions/7381974
         let Self(s) = *self;
@@ -425,6 +434,12 @@ mod tests {
     use crate::highlight::HighlightOptions;
     use crate::renderers::DiffLineNumbers;
     use crate::test_utils::get_registry;
+
+    #[test]
+    fn test_html_escaped() {
+        let res = HtmlEscaped(r#"<a href="x">&'</a>"#).to_string();
+        insta::assert_snapshot!(res, @"&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;");
+    }
 
     #[test]
     fn test_diff() {

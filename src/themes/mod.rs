@@ -13,7 +13,7 @@ pub use font_style::FontStyle;
 pub use raw::RawTheme;
 
 /// Generic enum for single or dual (light/dark) theme values
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ThemeVariant<T> {
     /// A single theme was requested
     Single(T),
