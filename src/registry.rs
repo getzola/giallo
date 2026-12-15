@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -354,11 +355,16 @@ impl Registry {
     ) -> GialloResult<HighlightedCode<'_>> {
         let mut line_highlighter = self.line_highlighter(options)?;
 
-        let normalized = normalize_string(content);
-        let (input, diff_lines) = if options.diff {
-            parse_diff(&normalized)
+        let input = if content.contains('\r') {
+            Cow::Owned(normalize_string(content))
         } else {
-            (normalized, Vec::new())
+            Cow::Borrowed(content)
+        };
+        let (input, diff_lines) = if options.diff {
+            let (text, lines) = parse_diff(&input);
+            (Cow::Owned(text), lines)
+        } else {
+            (input, Vec::new())
         };
         let highlighted_tokens: Vec<_> = if input.is_empty() {
             Vec::new()
