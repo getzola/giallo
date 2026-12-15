@@ -55,6 +55,11 @@ name = "highlight_benchmark"
 harness = false
 required-features = ["dump"]
 
+[[bench]]
+name = "render"
+harness = false
+required-features = ["dump"]
+
 [[example]]
 name = "basic"
 required-features = ["dump"]
