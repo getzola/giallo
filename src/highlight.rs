@@ -4,7 +4,6 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::grammars::GrammarId;
-use crate::renderers::html::HtmlEscaped;
 use crate::scope::{EMPTY_SCOPE_LIST, ScopeInterner, ScopeListId};
 use crate::themes::compiled::ThemeType;
 use crate::themes::css::{DARK_SUFFIX, LIGHT_SUFFIX};
@@ -166,38 +165,31 @@ impl HighlightedText {
         f.push_str("\x1b[0m");
     }
 
-    /// Renders this highlighted text as an HTML span element with either classes or inline style.
-    pub(crate) fn as_html(
+    /// The opening `<span>` tag for this style, with either classes or inline style.
+    pub(crate) fn open_tag(
         &self,
         theme: &ThemeVariant<&CompiledTheme>,
         css_class_prefix: Option<&str>,
     ) -> String {
-        let escaped = HtmlEscaped(self.text.as_str());
-
         // CSS class mode
         if let Some(prefix) = css_class_prefix {
-            return self.as_css_html(theme, prefix, &escaped);
+            return self.css_open_tag(theme, prefix);
         }
 
         // Inline style mode
+        let mut css = String::new();
         match (&self.style, theme) {
             (ThemeVariant::Single(style), ThemeVariant::Single(t)) => {
                 let default = &t.default_style;
-                if *style == *default {
-                    return format!("<span>{escaped}</span>");
-                }
-
-                let mut css = String::with_capacity(30);
                 if style.foreground != default.foreground {
                     css.push_str(&style.foreground.as_css_color_property());
                 }
                 if style.background != default.background {
                     css.push_str(&style.background.as_css_bg_color_property());
                 }
-                for font_attr in style.font_style.css_attributes() {
-                    css.push_str(font_attr);
+                if style != default {
+                    css.extend(style.font_style.css_attributes());
                 }
-                format!(r#"<span style="{css}">{escaped}</span>"#)
             }
             (
                 ThemeVariant::Dual { light, dark },
@@ -208,13 +200,6 @@ impl HighlightedText {
             ) => {
                 let light_default = &lt.default_style;
                 let dark_default = &dt.default_style;
-
-                if *light == *light_default && *dark == *dark_default {
-                    return format!("<span>{escaped}</span>");
-                }
-
-                let mut css = String::with_capacity(60);
-
                 if light.foreground != light_default.foreground
                     || dark.foreground != dark_default.foreground
                 {
@@ -223,7 +208,6 @@ impl HighlightedText {
                         &dark.foreground,
                     ));
                 }
-
                 if light.background != light_default.background
                     || dark.background != dark_default.background
                 {
@@ -232,27 +216,21 @@ impl HighlightedText {
                         &dark.background,
                     ));
                 }
-
-                for font_attr in light.font_style.css_attributes() {
-                    css.push_str(font_attr);
-                }
-
-                if css.is_empty() {
-                    format!("<span>{escaped}</span>")
-                } else {
-                    format!(r#"<span style="{css}">{escaped}</span>"#)
+                if light != light_default || dark != dark_default {
+                    css.extend(light.font_style.css_attributes());
                 }
             }
             _ => unreachable!(),
         }
+
+        if css.is_empty() {
+            "<span>".to_owned()
+        } else {
+            format!(r#"<span style="{css}">"#)
+        }
     }
 
-    fn as_css_html(
-        &self,
-        theme: &ThemeVariant<&CompiledTheme>,
-        prefix: &str,
-        escaped: &HtmlEscaped,
-    ) -> String {
+    fn css_open_tag(&self, theme: &ThemeVariant<&CompiledTheme>, prefix: &str) -> String {
         let mut classes = String::new();
 
         let mut add_classes = |style: &Style, theme: &CompiledTheme, pref: &str| {
@@ -311,9 +289,9 @@ impl HighlightedText {
         }
 
         if classes.is_empty() {
-            format!("<span>{escaped}</span>")
+            "<span>".to_owned()
         } else {
-            format!(r#"<span class="{classes}">{escaped}</span>"#)
+            format!(r#"<span class="{classes}">"#)
         }
     }
 }
@@ -919,190 +897,113 @@ mod tests {
     }
 
     #[test]
-    fn test_as_html_empty() {
-        let test_theme = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Single(test_theme.default_style),
-        };
-        let res = ht.as_html(&ThemeVariant::Single(&test_theme), None);
-        insta::assert_snapshot!(res, @"<span>hello</span>");
-    }
-
-    #[test]
-    fn test_as_html_content_escape() {
-        let test_theme = test_theme();
-        let ht = HighlightedText {
-            text: "<script></script>".to_string(),
-            style: ThemeVariant::Single(test_theme.default_style),
-        };
-        let res = ht.as_html(&ThemeVariant::Single(&test_theme), None);
-        insta::assert_snapshot!(res, @"<span>&lt;script&gt;&lt;/script&gt;</span>");
-    }
-
-    #[test]
-    fn test_as_html_hex_fg_diff() {
-        let test_theme = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Single(Style {
-                foreground: color("#FFFF00"),
-                ..test_theme.default_style
-            }),
-        };
-        let res = ht.as_html(&ThemeVariant::Single(&test_theme), None);
-        insta::assert_snapshot!(res, @r#"<span style="color: #FFFF00;">hello</span>"#);
-    }
-
-    #[test]
-    fn test_as_html_hex_bg_diff() {
-        let test_theme = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Single(Style {
-                background: color("#FFFF00"),
-                ..test_theme.default_style
-            }),
-        };
-        let res = ht.as_html(&ThemeVariant::Single(&test_theme), None);
-        insta::assert_snapshot!(res, @r#"<span style="background-color: #FFFF00;">hello</span>"#);
-    }
-
-    #[test]
-    fn test_as_html_hex_fontstyle_diff() {
-        let test_theme = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Single(Style {
-                font_style: FontStyle::ITALIC,
-                ..test_theme.default_style
-            }),
-        };
-        let res = ht.as_html(&ThemeVariant::Single(&test_theme), None);
-        insta::assert_snapshot!(res, @r#"<span style="font-style: italic;">hello</span>"#);
-    }
-
-    #[test]
-    fn test_as_html_hex_completely_different() {
-        let test_theme = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Single(Style {
-                foreground: color("#FFFF00"),
-                background: color("#FFFF00"),
-                font_style: FontStyle::ITALIC,
-            }),
-        };
-        let res = ht.as_html(&ThemeVariant::Single(&test_theme), None);
-        insta::assert_snapshot!(res, @r#"<span style="color: #FFFF00;background-color: #FFFF00;font-style: italic;">hello</span>"#);
-    }
-
-    #[test]
-    fn test_as_html_dual_both_default() {
-        let light = test_theme();
-        let dark = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Dual {
-                light: light.default_style,
-                dark: dark.default_style,
-            },
-        };
-        let res = ht.as_html(
-            &ThemeVariant::Dual {
-                light: &light,
-                dark: &dark,
-            },
-            None,
-        );
-        insta::assert_snapshot!(res, @"<span>hello</span>");
-    }
-
-    #[test]
-    fn test_as_html_dual_fg_differs() {
-        let light = test_theme();
-        let dark = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Dual {
-                light: Style {
-                    foreground: color("#FF0000"),
-                    ..light.default_style
+    fn test_open_tag_single() {
+        let theme = test_theme();
+        let default = theme.default_style;
+        let yellow = color("#FFFF00");
+        let cases = [
+            (default, "<span>"),
+            (
+                Style {
+                    foreground: yellow,
+                    ..default
                 },
-                dark: Style {
-                    foreground: color("#00FF00"),
-                    ..dark.default_style
+                r#"<span style="color: #FFFF00;">"#,
+            ),
+            (
+                Style {
+                    background: yellow,
+                    ..default
                 },
-            },
-        };
-        let res = ht.as_html(
-            &ThemeVariant::Dual {
-                light: &light,
-                dark: &dark,
-            },
-            None,
-        );
-        insta::assert_snapshot!(res, @r#"<span style="color: light-dark(#FF0000, #00FF00);">hello</span>"#);
+                r#"<span style="background-color: #FFFF00;">"#,
+            ),
+            (
+                Style {
+                    font_style: FontStyle::ITALIC,
+                    ..default
+                },
+                r#"<span style="font-style: italic;">"#,
+            ),
+            (
+                Style {
+                    foreground: yellow,
+                    background: yellow,
+                    font_style: FontStyle::ITALIC,
+                },
+                r#"<span style="color: #FFFF00;background-color: #FFFF00;font-style: italic;">"#,
+            ),
+        ];
+
+        for (style, expected) in cases {
+            let ht = HighlightedText {
+                text: String::new(),
+                style: ThemeVariant::Single(style),
+            };
+            assert_eq!(ht.open_tag(&ThemeVariant::Single(&theme), None), expected);
+        }
     }
 
     #[test]
-    fn test_as_html_dual_bg_differs() {
-        let light = test_theme();
-        let dark = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Dual {
-                light: Style {
-                    background: color("#FFFFFF"),
-                    ..light.default_style
+    fn test_open_tag_dual() {
+        let theme = test_theme();
+        let default = theme.default_style;
+        let (red, green) = (color("#FF0000"), color("#00FF00"));
+        let (white, black) = (color("#FFFFFF"), color("#000000"));
+        // (light, dark, expected)
+        let cases = [
+            (default, default, "<span>"),
+            (
+                Style {
+                    foreground: red,
+                    ..default
                 },
-                dark: Style {
-                    background: color("#000000"),
-                    ..dark.default_style
+                Style {
+                    foreground: green,
+                    ..default
                 },
-            },
-        };
-        let res = ht.as_html(
-            &ThemeVariant::Dual {
-                light: &light,
-                dark: &dark,
-            },
-            None,
-        );
-        insta::assert_snapshot!(res, @r#"<span style="background-color: light-dark(#FFFFFF, #000000);">hello</span>"#);
-    }
-
-    #[test]
-    fn test_as_html_dual_both_differ() {
-        let light = test_theme();
-        let dark = test_theme();
-        let ht = HighlightedText {
-            text: "hello".to_string(),
-            style: ThemeVariant::Dual {
-                light: Style {
-                    foreground: color("#FF0000"),
-                    background: color("#FFFFFF"),
+                r#"<span style="color: light-dark(#FF0000, #00FF00);">"#,
+            ),
+            (
+                Style {
+                    background: white,
+                    ..default
+                },
+                Style {
+                    background: black,
+                    ..default
+                },
+                r#"<span style="background-color: light-dark(#FFFFFF, #000000);">"#,
+            ),
+            (
+                Style {
+                    foreground: red,
+                    background: white,
                     font_style: FontStyle::BOLD,
                 },
-                dark: Style {
-                    foreground: color("#00FF00"),
-                    background: color("#000000"),
+                Style {
+                    foreground: green,
+                    background: black,
                     font_style: FontStyle::BOLD,
                 },
-            },
+                r#"<span style="color: light-dark(#FF0000, #00FF00);background-color: light-dark(#FFFFFF, #000000);font-weight: bold;">"#,
+            ),
+        ];
+
+        let themes = ThemeVariant::Dual {
+            light: &theme,
+            dark: &theme,
         };
-        let res = ht.as_html(
-            &ThemeVariant::Dual {
-                light: &light,
-                dark: &dark,
-            },
-            None,
-        );
-        insta::assert_snapshot!(res, @r#"<span style="color: light-dark(#FF0000, #00FF00);background-color: light-dark(#FFFFFF, #000000);font-weight: bold;">hello</span>"#);
+        for (light, dark, expected) in cases {
+            let ht = HighlightedText {
+                text: String::new(),
+                style: ThemeVariant::Dual { light, dark },
+            };
+            assert_eq!(ht.open_tag(&themes, None), expected);
+        }
     }
 
     #[test]
-    fn test_as_html_with_css_classes() {
+    fn test_open_tag_with_css_classes() {
         let test_theme = test_theme();
         let ht = HighlightedText {
             text: "hello".to_string(),
@@ -1112,7 +1013,7 @@ mod tests {
                 ..test_theme.default_style
             }),
         };
-        let res = ht.as_html(&ThemeVariant::Single(&test_theme), Some("g-"));
+        let res = ht.open_tag(&ThemeVariant::Single(&test_theme), Some("g-"));
         // Should have a foreground color class and italic class
         assert!(res.contains("g-"));
         assert!(res.contains("g-i"));
