@@ -1,7 +1,9 @@
 use std::fs;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use giallo::{HighlightOptions, HtmlRenderer, Registry, RenderOptions, TerminalRenderer, ThemeVariant};
+use giallo::{
+    HighlightOptions, HtmlRenderer, Registry, RenderOptions, TerminalRenderer, ThemeVariant,
+};
 
 const SAMPLES: &[(&str, &str)] = &[
     ("javascript", "src/fixtures/samples/jquery.js"),
@@ -60,9 +62,5 @@ fn render_terminal(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    render_html,
-    render_terminal,
-);
+criterion_group!(benches, render_html, render_terminal,);
 criterion_main!(benches);
